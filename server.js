@@ -5,8 +5,9 @@ const PORT = process.env.PORT || 3000;
 const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || "").trim();
 const TELEGRAM_BOT_TOKEN = (process.env.TELEGRAM_BOT_TOKEN || "").trim();
 const TELEGRAM_CHAT_ID = (process.env.TELEGRAM_CHAT_ID || "").trim();
-const VERIFIED_PHONE = (process.env.VERIFIED_PHONE || "").trim();
 const FIREBASE_STORAGE_BUCKET = (process.env.FIREBASE_STORAGE_BUCKET || "").trim();
+
+const OTP_TTL_MS = 3 * 60 * 1000; // 3 minutes
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -15,10 +16,12 @@ const corsHeaders = {
   "Content-Type": "application/json; charset=utf-8",
 };
 
-// Map normalized phone -> { chatId, updatedAt }
-const sharedContactsByPhone = new Map();
-// Map chatId -> normalizedPhone
-const phonesByChatId = new Map();
+// Registered phone from Grage app: normalizedPhone -> { registeredAt, chatId }
+const appRegisteredPhones = new Map();
+// Latest phone entered in Grage app (for matching when user shares contact in Telegram)
+let latestAppPhone = "";
+// Active OTPs: normalizedPhone -> { code, expiresAt, chatId }
+const activeOtps = new Map();
 let lastUpdateId = 0;
 
 function normalizePhone(phone = "") {
@@ -69,9 +72,9 @@ async function telegramApi(method, payload) {
   return { ok: true, data };
 }
 
-async function sendWelcomeContactPrompt(chatId) {
+async function sendStartContactRequest(chatId) {
   const text =
-    "👋 ሰላም! የ Seniya / GrPOS መለያዎን ለማረጋገጥ፡-\n\n" +
+    "👋 ሰላም! የ Grage መለያዎን ለማረጋገጥ፡-\n\n" +
     "👇 ከታች በስልክዎ ግርጌ ያለውን ሰማያዊ ቁልፍ ይንኩ፡-\n" +
     "[ 📱 ስልክ ቁጥር ያጋሩ (Share Contact) ]\n\n" +
     "💡 ቁልፉ ከስር ካልታየዎት፡- ከታች በመልዕክት መጻፊያው (Message bar) በቀኝ በኩል ያለውን የአራት ካሬዎች ምልክት [ 田 ] ይንኩ!";
@@ -99,25 +102,34 @@ async function processTelegramUpdate(update) {
   const text = String(msg.text || "").trim();
 
   if (text === "/start" || text.startsWith("/start ")) {
-    await sendWelcomeContactPrompt(chatId);
+    await sendStartContactRequest(chatId);
     return;
   }
 
   if (msg.contact?.phone_number) {
     const sharedPhone = normalizePhone(msg.contact.phone_number);
-    if (sharedPhone) {
-      sharedContactsByPhone.set(sharedPhone, {
-        chatId,
-        updatedAt: Date.now(),
+    const expectedAppPhone = latestAppPhone;
+
+    if (!expectedAppPhone || !sharedPhone || sharedPhone !== expectedAppPhone) {
+      await telegramApi("sendMessage", {
+        chat_id: chatId,
+        text: "❌ እባክዎን በአፑ ላይ ትክክለኛ ስልክ ቁጥርዎን ያስገቡ፤ ይህ ስህተት ነው።",
       });
-      phonesByChatId.set(chatId, sharedPhone);
+      return;
     }
+
+    const otpCode = generateOtpCode();
+    const expiresAt = Date.now() + OTP_TTL_MS;
+    activeOtps.set(sharedPhone, { code: otpCode, expiresAt, chatId });
+    appRegisteredPhones.set(sharedPhone, { registeredAt: Date.now(), chatId });
 
     await telegramApi("sendMessage", {
       chat_id: chatId,
       text:
-        `✅ ስልክ ቁጥርዎ (${sharedPhone || msg.contact.phone_number}) ተመዝግቧል።\n` +
-        `አሁን ወደ አፑ (seniya-pos7) ተመልሰው ተመሳሳይ ስልክ ቁጥር በማስገባት የይለፍ ቃል (OTP) ይጠይቁ።`,
+        `🔐 Grage የማረጋገጫ ኮድ (OTP):-\n\n` +
+        `የእርስዎ ኮድ: ${otpCode}\n` +
+        `ስልክ: ${sharedPhone}\n\n` +
+        `⏰ ይህ ኮድ ለ 3 ደቂቃ ብቻ ያገለግላል።`,
     });
   }
 }
@@ -144,17 +156,88 @@ async function pollTelegramUpdatesOnce() {
       }
     }
   } catch {
-    // Ignore transient polling errors
+    // Ignore transient network errors
   }
+}
+
+async function handleRegisterPhone(req, res) {
+  const { phone = "", appPhone = "" } = await readJsonBody(req);
+  const rawPhone = phone || appPhone;
+  const normalized = normalizePhone(rawPhone);
+
+  if (!normalized) {
+    res.writeHead(400, corsHeaders);
+    res.end(
+      JSON.stringify({
+        ok: false,
+        error: "እባክዎን በአፑ ላይ ትክክለኛ ስልክ ቁጥርዎን ያስገቡ፤ ይህ ስህተት ነው።",
+      })
+    );
+    return;
+  }
+
+  latestAppPhone = normalized;
+  appRegisteredPhones.set(normalized, { registeredAt: Date.now(), chatId: "" });
+
+  res.writeHead(200, corsHeaders);
+  res.end(
+    JSON.stringify({
+      ok: true,
+      phone: normalized,
+      message: "ስልክ ቁጥሩ በGrage ተመዝግቧል። አሁን በTelegram ቦቱ /start ብለው ስልክ ቁጥርዎን ያጋሩ።",
+    })
+  );
+}
+
+async function handleVerifyOtp(req, res) {
+  const { phone = "", appPhone = "", otp = "", code = "" } = await readJsonBody(req);
+  const normalized = normalizePhone(phone || appPhone);
+  const inputOtp = String(otp || code || "").trim();
+
+  const record = activeOtps.get(normalized);
+  if (!record || Date.now() > record.expiresAt) {
+    activeOtps.delete(normalized);
+    res.writeHead(400, corsHeaders);
+    res.end(
+      JSON.stringify({
+        ok: false,
+        error: "የይለፍ ቃሉ ጊዜው አልፎበታል (ከ3 ደቂቃ በላይ ሆኗል) ወይም አልተገኘም። እንደገና ይሞክሩ።",
+      })
+    );
+    return;
+  }
+
+  if (record.code !== inputOtp) {
+    res.writeHead(400, corsHeaders);
+    res.end(
+      JSON.stringify({
+        ok: false,
+        error: "የገቡት የይለፍ ቃል (OTP) ትክክል አይደለም።",
+      })
+    );
+    return;
+  }
+
+  activeOtps.delete(normalized);
+  res.writeHead(200, corsHeaders);
+  res.end(
+    JSON.stringify({
+      ok: true,
+      verified: true,
+      phone: normalized,
+      message: "በተሳካ ሁኔታ ተረጋግጧል።",
+    })
+  );
 }
 
 async function handleSendOtp(req, res) {
   await pollTelegramUpdatesOnce();
 
-  const { appPhone = "" } = await readJsonBody(req);
-  const normalizedAppPhone = normalizePhone(appPhone);
+  const { appPhone = "", sharedPhone = "" } = await readJsonBody(req);
+  const normalizedApp = normalizePhone(appPhone || latestAppPhone);
+  const normalizedShared = normalizePhone(sharedPhone);
 
-  if (!normalizedAppPhone) {
+  if (!normalizedApp || !normalizedShared || normalizedApp !== normalizedShared) {
     res.writeHead(400, corsHeaders);
     res.end(
       JSON.stringify({
@@ -166,11 +249,8 @@ async function handleSendOtp(req, res) {
     return;
   }
 
-  const sharedRecord = sharedContactsByPhone.get(normalizedAppPhone);
-  const envMatched = VERIFIED_PHONE && normalizePhone(VERIFIED_PHONE) === normalizedAppPhone;
-
-  const targetChatId = sharedRecord?.chatId || (envMatched ? TELEGRAM_CHAT_ID : "");
-
+  const entry = appRegisteredPhones.get(normalizedApp);
+  const targetChatId = entry?.chatId || TELEGRAM_CHAT_ID;
   if (!targetChatId) {
     res.writeHead(400, corsHeaders);
     res.end(
@@ -184,15 +264,16 @@ async function handleSendOtp(req, res) {
   }
 
   const otpCode = generateOtpCode();
-  const otpMessage =
-    `🔐 Seniya / GrPOS የማረጋገጫ ኮድ (OTP):-\n\n` +
-    `የእርስዎ ኮድ: ${otpCode}\n` +
-    `ስልክ: ${normalizedAppPhone}\n\n` +
-    `⏰ ይህ ኮድ ለ 2 ደቂቃ ብቻ ያገለግላል።`;
+  const expiresAt = Date.now() + OTP_TTL_MS;
+  activeOtps.set(normalizedApp, { code: otpCode, expiresAt, chatId: targetChatId });
 
   const tgRes = await telegramApi("sendMessage", {
     chat_id: targetChatId,
-    text: otpMessage,
+    text:
+      `🔐 Grage የማረጋገጫ ኮድ (OTP):-\n\n` +
+      `የእርስዎ ኮድ: ${otpCode}\n` +
+      `ስልክ: ${normalizedApp}\n\n` +
+      `⏰ ይህ ኮድ ለ 3 ደቂቃ ብቻ ያገለግላል።`,
   });
 
   if (!tgRes.ok) {
@@ -212,10 +293,10 @@ async function handleSendOtp(req, res) {
     JSON.stringify({
       ok: true,
       matched: true,
-      phone: normalizedAppPhone,
+      phone: normalizedApp,
       otp: otpCode,
-      expiresInSeconds: 120,
-      message: "የይለፍ ቃል (OTP) ወደ Telegram ተልኳል።",
+      expiresInSeconds: 180,
+      message: "የይለፍ ቃል (OTP) ለ3 ደቂቃ የሚቆይ ወደ Telegram ተልኳል።",
     })
   );
 }
@@ -407,15 +488,17 @@ const server = http.createServer(async (req, res) => {
       JSON.stringify({
         ok: true,
         service: "seniya-server",
+        appName: "Grage",
         storageConfigured: Boolean(FIREBASE_STORAGE_BUCKET),
         telegramConfigured: Boolean(TELEGRAM_BOT_TOKEN && TELEGRAM_CHAT_ID),
-        sharedContactsCount: sharedContactsByPhone.size,
         endpoints: [
           "POST /",
           "POST /api/ai",
           "POST /api/notify",
           "POST /api/upload",
+          "POST /api/register-phone",
           "POST /api/send-otp",
+          "POST /api/verify-otp",
         ],
       })
     );
@@ -441,8 +524,16 @@ const server = http.createServer(async (req, res) => {
       await handleUpload(req, res);
       return;
     }
+    if (urlPath === "/api/register-phone") {
+      await handleRegisterPhone(req, res);
+      return;
+    }
     if (urlPath === "/api/send-otp") {
       await handleSendOtp(req, res);
+      return;
+    }
+    if (urlPath === "/api/verify-otp") {
+      await handleVerifyOtp(req, res);
       return;
     }
 
