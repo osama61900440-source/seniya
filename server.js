@@ -2,9 +2,9 @@ import http from "node:http";
 import crypto from "node:crypto";
 
 const PORT = process.env.PORT || 3000;
-const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
-const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || "";
-const TELEGRAM_CHAT_ID = process.env.TELEGRAM_CHAT_ID || "";
+const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || "").trim();
+const TELEGRAM_BOT_TOKEN = (process.env.TELEGRAM_BOT_TOKEN || "").trim();
+const TELEGRAM_CHAT_ID = (process.env.TELEGRAM_CHAT_ID || "").trim();
 const FIREBASE_STORAGE_BUCKET = (process.env.FIREBASE_STORAGE_BUCKET || "").trim();
 
 const corsHeaders = {
@@ -27,6 +27,40 @@ async function readJsonBody(req, maxBytes = 10 * 1024 * 1024) {
   return raw ? JSON.parse(raw) : {};
 }
 
+async function sendTelegramMessage(title, body, target) {
+  if (!TELEGRAM_BOT_TOKEN || !TELEGRAM_CHAT_ID) {
+    return {
+      ok: false,
+      error: "TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID is missing on Render",
+    };
+  }
+
+  const text = `🔔 ${title}\n${body}\nTarget: ${target}`;
+  const tgUrl = `https://api.telegram.org/bot${encodeURIComponent(TELEGRAM_BOT_TOKEN)}/sendMessage`;
+
+  const tgRes = await fetch(tgUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      chat_id: TELEGRAM_CHAT_ID,
+      text,
+    }),
+  });
+
+  const tgData = await tgRes.json().catch(() => ({}));
+  if (!tgRes.ok || !tgData.ok) {
+    return {
+      ok: false,
+      error: tgData.description || `Telegram API error (${tgRes.status})`,
+    };
+  }
+
+  return {
+    ok: true,
+    messageId: tgData.result?.message_id || null,
+  };
+}
+
 async function handleAi(req, res) {
   if (!GEMINI_API_KEY) {
     res.writeHead(500, corsHeaders);
@@ -41,7 +75,9 @@ async function handleAi(req, res) {
     return;
   }
 
-  const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${GEMINI_API_KEY}`;
+  const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(
+    GEMINI_API_KEY
+  )}`;
   const apiRes = await fetch(geminiUrl, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -50,7 +86,7 @@ async function handleAi(req, res) {
     }),
   });
 
-  const data = await apiRes.json();
+  const data = await apiRes.json().catch(() => ({}));
   const reply =
     data?.candidates?.[0]?.content?.parts?.[0]?.text ??
     data?.error?.message ??
@@ -68,22 +104,37 @@ async function handleNotify(req, res) {
     return;
   }
 
-  let deliveredVia = ["server-queue"];
+  const notification = {
+    id: `notif_${Date.now()}`,
+    title,
+    body,
+    target,
+    meta,
+    createdAt: new Date().toISOString(),
+  };
+
+  const deliveredVia = ["server-queue"];
+  let telegramStatus = {
+    configured: Boolean(TELEGRAM_BOT_TOKEN && TELEGRAM_CHAT_ID),
+    sent: false,
+    error: null,
+  };
 
   if (TELEGRAM_BOT_TOKEN && TELEGRAM_CHAT_ID) {
-    const text = `🔔 *${title}*\n${body}\nTarget: ${target}`;
-    const tgRes = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        chat_id: TELEGRAM_CHAT_ID,
-        text,
-        parse_mode: "Markdown",
-      }),
-    });
-    if (tgRes.ok) {
-      deliveredVia.push("telegram");
+    try {
+      const tgResult = await sendTelegramMessage(title, body, target);
+      if (tgResult.ok) {
+        deliveredVia.push("telegram");
+        telegramStatus.sent = true;
+        telegramStatus.messageId = tgResult.messageId;
+      } else {
+        telegramStatus.error = tgResult.error;
+      }
+    } catch (err) {
+      telegramStatus.error = err.message || "Telegram network error";
     }
+  } else {
+    telegramStatus.error = "TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID not set";
   }
 
   res.writeHead(200, corsHeaders);
@@ -91,14 +142,8 @@ async function handleNotify(req, res) {
     JSON.stringify({
       ok: true,
       deliveredVia,
-      notification: {
-        id: `notif_${Date.now()}`,
-        title,
-        body,
-        target,
-        meta,
-        createdAt: new Date().toISOString(),
-      },
+      telegram: telegramStatus,
+      notification,
     })
   );
 }
@@ -140,7 +185,7 @@ async function handleUpload(req, res) {
       body: buffer,
     });
 
-    const fbData = await fbRes.json();
+    const fbData = await fbRes.json().catch(() => ({}));
     if (!fbRes.ok) {
       res.writeHead(500, corsHeaders);
       res.end(
@@ -204,6 +249,7 @@ const server = http.createServer(async (req, res) => {
         ok: true,
         service: "seniya-server",
         storageConfigured: Boolean(FIREBASE_STORAGE_BUCKET),
+        telegramConfigured: Boolean(TELEGRAM_BOT_TOKEN && TELEGRAM_CHAT_ID),
         endpoints: ["POST /", "POST /api/ai", "POST /api/notify", "POST /api/upload"],
       })
     );
