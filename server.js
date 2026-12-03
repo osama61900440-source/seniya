@@ -2,13 +2,135 @@ import http from "node:http";
 
 const PORT = process.env.PORT || 3000;
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
+const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || "";
+const TELEGRAM_CHAT_ID = process.env.TELEGRAM_CHAT_ID || "";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "POST, OPTIONS",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type",
   "Content-Type": "application/json; charset=utf-8",
 };
+
+async function readJsonBody(req, maxBytes = 10 * 1024 * 1024) {
+  let size = 0;
+  let raw = "";
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > maxBytes) {
+      throw new Error("Payload too large");
+    }
+    raw += chunk;
+  }
+  return raw ? JSON.parse(raw) : {};
+}
+
+async function handleAi(req, res) {
+  if (!GEMINI_API_KEY) {
+    res.writeHead(500, corsHeaders);
+    res.end(JSON.stringify({ ok: false, error: "GEMINI_API_KEY is not set" }));
+    return;
+  }
+
+  const { message } = await readJsonBody(req);
+  if (!message || !String(message).trim()) {
+    res.writeHead(400, corsHeaders);
+    res.end(JSON.stringify({ ok: false, error: "Missing message" }));
+    return;
+  }
+
+  const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${GEMINI_API_KEY}`;
+  const apiRes = await fetch(geminiUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      contents: [{ parts: [{ text: String(message) }] }],
+    }),
+  });
+
+  const data = await apiRes.json();
+  const reply =
+    data?.candidates?.[0]?.content?.parts?.[0]?.text ??
+    data?.error?.message ??
+    "ምንም ምላሽ አልተገኘም";
+
+  res.writeHead(apiRes.ok ? 200 : 500, corsHeaders);
+  res.end(JSON.stringify({ ok: apiRes.ok, reply }));
+}
+
+async function handleNotify(req, res) {
+  const { title = "ማሳወቂያ", body = "", target = "all", meta = {} } = await readJsonBody(req);
+  if (!body && !title) {
+    res.writeHead(400, corsHeaders);
+    res.end(JSON.stringify({ ok: false, error: "Missing notification content" }));
+    return;
+  }
+
+  let deliveredVia = ["server-queue"];
+
+  if (TELEGRAM_BOT_TOKEN && TELEGRAM_CHAT_ID) {
+    const text = `🔔 *${title}*\n${body}\nTarget: ${target}`;
+    const tgRes = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        chat_id: TELEGRAM_CHAT_ID,
+        text,
+        parse_mode: "Markdown",
+      }),
+    });
+    if (tgRes.ok) {
+      deliveredVia.push("telegram");
+    }
+  }
+
+  res.writeHead(200, corsHeaders);
+  res.end(
+    JSON.stringify({
+      ok: true,
+      deliveredVia,
+      notification: {
+        id: `notif_${Date.now()}`,
+        title,
+        body,
+        target,
+        meta,
+        createdAt: new Date().toISOString(),
+      },
+    })
+  );
+}
+
+async function handleUpload(req, res) {
+  const { fileName = "photo.jpg", mimeType = "image/jpeg", base64 = "" } = await readJsonBody(req);
+  if (!base64 || typeof base64 !== "string") {
+    res.writeHead(400, corsHeaders);
+    res.end(JSON.stringify({ ok: false, error: "Missing base64 image data" }));
+    return;
+  }
+
+  const cleanBase64 = base64.includes(",") ? base64.split(",")[1] : base64;
+  const approxBytes = Buffer.byteLength(cleanBase64, "base64");
+  if (!approxBytes || approxBytes <= 0) {
+    res.writeHead(400, corsHeaders);
+    res.end(JSON.stringify({ ok: false, error: "Invalid image data" }));
+    return;
+  }
+
+  const dataUrl = `data:${mimeType};base64,${cleanBase64}`;
+
+  res.writeHead(200, corsHeaders);
+  res.end(
+    JSON.stringify({
+      ok: true,
+      fileName,
+      mimeType,
+      sizeBytes: approxBytes,
+      url: dataUrl,
+      uploadedAt: new Date().toISOString(),
+    })
+  );
+}
 
 const server = http.createServer(async (req, res) => {
   if (req.method === "OPTIONS") {
@@ -17,51 +139,45 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  const urlPath = (req.url || "/").split("?")[0];
+
+  if (req.method === "GET" && (urlPath === "/" || urlPath === "/health")) {
+    res.writeHead(200, corsHeaders);
+    res.end(
+      JSON.stringify({
+        ok: true,
+        service: "seniya-server",
+        endpoints: ["POST /", "POST /api/ai", "POST /api/notify", "POST /api/upload"],
+      })
+    );
+    return;
+  }
+
   if (req.method !== "POST") {
     res.writeHead(405, corsHeaders);
-    res.end(JSON.stringify({ error: "Use POST" }));
+    res.end(JSON.stringify({ ok: false, error: "Use POST" }));
     return;
-  }
-
-  if (!GEMINI_API_KEY) {
-    res.writeHead(500, corsHeaders);
-    res.end(JSON.stringify({ error: "GEMINI_API_KEY is not set" }));
-    return;
-  }
-
-  let body = "";
-  for await (const chunk of req) {
-    body += chunk;
   }
 
   try {
-    const { message } = JSON.parse(body || "{}");
-    if (!message) {
-      res.writeHead(400, corsHeaders);
-      res.end(JSON.stringify({ error: "Missing message" }));
+    if (urlPath === "/" || urlPath === "/api/ai") {
+      await handleAi(req, res);
+      return;
+    }
+    if (urlPath === "/api/notify") {
+      await handleNotify(req, res);
+      return;
+    }
+    if (urlPath === "/api/upload") {
+      await handleUpload(req, res);
       return;
     }
 
-    const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${GEMINI_API_KEY}`;
-    const apiRes = await fetch(geminiUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: message }] }],
-      }),
-    });
-
-    const data = await apiRes.json();
-    const reply =
-      data?.candidates?.[0]?.content?.parts?.[0]?.text ??
-      data?.error?.message ??
-      "ምንም ምላሽ አልተገኘም";
-
-    res.writeHead(apiRes.ok ? 200 : 500, corsHeaders);
-    res.end(JSON.stringify({ reply }));
+    res.writeHead(404, corsHeaders);
+    res.end(JSON.stringify({ ok: false, error: "Endpoint not found" }));
   } catch (err) {
     res.writeHead(500, corsHeaders);
-    res.end(JSON.stringify({ error: err.message || "Server error" }));
+    res.end(JSON.stringify({ ok: false, error: err.message || "Server error" }));
   }
 });
 
