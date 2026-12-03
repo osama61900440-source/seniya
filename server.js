@@ -15,6 +15,12 @@ const corsHeaders = {
   "Content-Type": "application/json; charset=utf-8",
 };
 
+// Map normalized phone -> { chatId, updatedAt }
+const sharedContactsByPhone = new Map();
+// Map chatId -> normalizedPhone
+const phonesByChatId = new Map();
+let lastUpdateId = 0;
+
 function normalizePhone(phone = "") {
   const digits = String(phone).replace(/\D/g, "");
   if (digits.startsWith("251") && digits.length === 12) {
@@ -46,40 +52,126 @@ async function readJsonBody(req, maxBytes = 10 * 1024 * 1024) {
   return raw ? JSON.parse(raw) : {};
 }
 
-async function sendTelegramText(chatId, text) {
-  if (!TELEGRAM_BOT_TOKEN || !chatId) {
-    return { ok: false, error: "TELEGRAM_BOT_TOKEN or chatId is missing" };
+async function telegramApi(method, payload) {
+  if (!TELEGRAM_BOT_TOKEN) {
+    return { ok: false, error: "TELEGRAM_BOT_TOKEN is not set" };
   }
-
-  const tgUrl = `https://api.telegram.org/bot${encodeURIComponent(TELEGRAM_BOT_TOKEN)}/sendMessage`;
-  const tgRes = await fetch(tgUrl, {
+  const url = `https://api.telegram.org/bot${encodeURIComponent(TELEGRAM_BOT_TOKEN)}/${method}`;
+  const res = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      chat_id: String(chatId).trim(),
-      text,
-    }),
+    body: JSON.stringify(payload),
   });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.ok) {
+    return { ok: false, error: data.description || `Telegram error (${res.status})`, data };
+  }
+  return { ok: true, data };
+}
 
-  const tgData = await tgRes.json().catch(() => ({}));
-  if (!tgRes.ok || !tgData.ok) {
-    return {
-      ok: false,
-      error: tgData.description || `Telegram API error (${tgRes.status})`,
-    };
+async function sendWelcomeContactPrompt(chatId) {
+  const text =
+    "👋 ሰላም! የ Seniya / GrPOS መለያዎን ለማረጋገጥ፡-\n\n" +
+    "👇 ከታች በስልክዎ ግርጌ ያለውን ሰማያዊ ቁልፍ ይንኩ፡-\n" +
+    "[ 📱 ስልክ ቁጥር ያጋሩ (Share Contact) ]\n\n" +
+    "💡 ቁልፉ ከስር ካልታየዎት፡- ከታች በመልዕክት መጻፊያው (Message bar) በቀኝ በኩል ያለውን የአራት ካሬዎች ምልክት [ 田 ] ይንኩ!";
+
+  return telegramApi("sendMessage", {
+    chat_id: chatId,
+    text,
+    reply_markup: {
+      keyboard: [[{ text: "📱 እባክዎን ስልክ ቁጥርዎን ያጋሩ (Share Contact)", request_contact: true }]],
+      resize_keyboard: true,
+      one_time_keyboard: true,
+    },
+  });
+}
+
+async function processTelegramUpdate(update) {
+  if (typeof update.update_id === "number" && update.update_id >= lastUpdateId) {
+    lastUpdateId = update.update_id + 1;
   }
 
-  return { ok: true, messageId: tgData.result?.message_id || null };
+  const msg = update.message;
+  if (!msg || !msg.chat?.id) return;
+
+  const chatId = String(msg.chat.id);
+  const text = String(msg.text || "").trim();
+
+  if (text === "/start" || text.startsWith("/start ")) {
+    await sendWelcomeContactPrompt(chatId);
+    return;
+  }
+
+  if (msg.contact?.phone_number) {
+    const sharedPhone = normalizePhone(msg.contact.phone_number);
+    if (sharedPhone) {
+      sharedContactsByPhone.set(sharedPhone, {
+        chatId,
+        updatedAt: Date.now(),
+      });
+      phonesByChatId.set(chatId, sharedPhone);
+    }
+
+    await telegramApi("sendMessage", {
+      chat_id: chatId,
+      text:
+        `✅ ስልክ ቁጥርዎ (${sharedPhone || msg.contact.phone_number}) ተመዝግቧል።\n` +
+        `አሁን ወደ አፑ (seniya-pos7) ተመልሰው ተመሳሳይ ስልክ ቁጥር በማስገባት የይለፍ ቃል (OTP) ይጠይቁ።`,
+    });
+  }
+}
+
+async function pollTelegramUpdatesOnce() {
+  if (!TELEGRAM_BOT_TOKEN) return;
+  try {
+    const params = new URLSearchParams({
+      timeout: "0",
+      allowed_updates: JSON.stringify(["message"]),
+    });
+    if (lastUpdateId > 0) {
+      params.set("offset", String(lastUpdateId));
+    }
+
+    const url = `https://api.telegram.org/bot${encodeURIComponent(
+      TELEGRAM_BOT_TOKEN
+    )}/getUpdates?${params.toString()}`;
+    const res = await fetch(url);
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.ok && Array.isArray(data.result)) {
+      for (const update of data.result) {
+        await processTelegramUpdate(update);
+      }
+    }
+  } catch {
+    // Ignore transient polling errors
+  }
 }
 
 async function handleSendOtp(req, res) {
-  const { appPhone = "", telegramPhone = "", chatId = "" } = await readJsonBody(req);
+  await pollTelegramUpdatesOnce();
 
+  const { appPhone = "" } = await readJsonBody(req);
   const normalizedAppPhone = normalizePhone(appPhone);
-  const expectedTelegramPhone = normalizePhone(telegramPhone || VERIFIED_PHONE);
-  const targetChatId = String(chatId || TELEGRAM_CHAT_ID).trim();
 
-  if (!normalizedAppPhone || !expectedTelegramPhone || normalizedAppPhone !== expectedTelegramPhone) {
+  if (!normalizedAppPhone) {
+    res.writeHead(400, corsHeaders);
+    res.end(
+      JSON.stringify({
+        ok: false,
+        matched: false,
+        error: "እባክዎን በአፑ ላይ ትክክለኛ ስልክ ቁጥርዎን ያስገቡ፤ ይህ ስህተት ነው።",
+      })
+    );
+    return;
+  }
+
+  const sharedRecord = sharedContactsByPhone.get(normalizedAppPhone);
+  const envMatched = VERIFIED_PHONE && normalizePhone(VERIFIED_PHONE) === normalizedAppPhone;
+
+  const targetChatId = sharedRecord?.chatId || (envMatched ? TELEGRAM_CHAT_ID : "");
+
+  if (!targetChatId) {
     res.writeHead(400, corsHeaders);
     res.end(
       JSON.stringify({
@@ -92,16 +184,24 @@ async function handleSendOtp(req, res) {
   }
 
   const otpCode = generateOtpCode();
-  const message = `🔐 የይለፍ ቃል (OTP): ${otpCode}\nስልክ: ${normalizedAppPhone}\nይህን ኮድ ለማንም አያጋሩ።`;
-  const tgResult = await sendTelegramText(targetChatId, message);
+  const otpMessage =
+    `🔐 Seniya / GrPOS የማረጋገጫ ኮድ (OTP):-\n\n` +
+    `የእርስዎ ኮድ: ${otpCode}\n` +
+    `ስልክ: ${normalizedAppPhone}\n\n` +
+    `⏰ ይህ ኮድ ለ 2 ደቂቃ ብቻ ያገለግላል።`;
 
-  if (!tgResult.ok) {
+  const tgRes = await telegramApi("sendMessage", {
+    chat_id: targetChatId,
+    text: otpMessage,
+  });
+
+  if (!tgRes.ok) {
     res.writeHead(500, corsHeaders);
     res.end(
       JSON.stringify({
         ok: false,
         matched: true,
-        error: `የTelegram መልዕክት መላክ አልተቻለም: ${tgResult.error}`,
+        error: `የTelegram መልዕክት መላክ አልተቻለም: ${tgRes.error}`,
       })
     );
     return;
@@ -114,8 +214,8 @@ async function handleSendOtp(req, res) {
       matched: true,
       phone: normalizedAppPhone,
       otp: otpCode,
-      messageId: tgResult.messageId,
-      message: "የይለፍ ቃል ወደ Telegram ተልኳል።",
+      expiresInSeconds: 120,
+      message: "የይለፍ ቃል (OTP) ወደ Telegram ተልኳል።",
     })
   );
 }
@@ -181,13 +281,16 @@ async function handleNotify(req, res) {
 
   if (TELEGRAM_BOT_TOKEN && TELEGRAM_CHAT_ID) {
     const text = `🔔 ${title}\n${body}\nTarget: ${target}`;
-    const tgResult = await sendTelegramText(TELEGRAM_CHAT_ID, text);
-    if (tgResult.ok) {
+    const tgRes = await telegramApi("sendMessage", {
+      chat_id: TELEGRAM_CHAT_ID,
+      text,
+    });
+    if (tgRes.ok) {
       deliveredVia.push("telegram");
       telegramStatus.sent = true;
-      telegramStatus.messageId = tgResult.messageId;
+      telegramStatus.messageId = tgRes.data?.result?.message_id || null;
     } else {
-      telegramStatus.error = tgResult.error;
+      telegramStatus.error = tgRes.error;
     }
   } else {
     telegramStatus.error = "TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID not set";
@@ -306,7 +409,7 @@ const server = http.createServer(async (req, res) => {
         service: "seniya-server",
         storageConfigured: Boolean(FIREBASE_STORAGE_BUCKET),
         telegramConfigured: Boolean(TELEGRAM_BOT_TOKEN && TELEGRAM_CHAT_ID),
-        otpPhoneConfigured: Boolean(VERIFIED_PHONE),
+        sharedContactsCount: sharedContactsByPhone.size,
         endpoints: [
           "POST /",
           "POST /api/ai",
@@ -353,4 +456,5 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, "0.0.0.0", () => {
   console.log(`Server running on http://localhost:${PORT}`);
+  pollTelegramUpdatesOnce();
 });
