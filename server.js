@@ -1,9 +1,11 @@
 import http from "node:http";
+import crypto from "node:crypto";
 
 const PORT = process.env.PORT || 3000;
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
 const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || "";
 const TELEGRAM_CHAT_ID = process.env.TELEGRAM_CHAT_ID || "";
+const FIREBASE_STORAGE_BUCKET = (process.env.FIREBASE_STORAGE_BUCKET || "").trim();
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -110,22 +112,76 @@ async function handleUpload(req, res) {
   }
 
   const cleanBase64 = base64.includes(",") ? base64.split(",")[1] : base64;
-  const approxBytes = Buffer.byteLength(cleanBase64, "base64");
-  if (!approxBytes || approxBytes <= 0) {
+  const buffer = Buffer.from(cleanBase64, "base64");
+  if (!buffer.length) {
     res.writeHead(400, corsHeaders);
     res.end(JSON.stringify({ ok: false, error: "Invalid image data" }));
     return;
   }
 
-  const dataUrl = `data:${mimeType};base64,${cleanBase64}`;
+  const safeName = String(fileName).replace(/[^a-zA-Z0-9._-]/g, "_");
+  const storagePath = `seniya-pos7/${Date.now()}-${safeName}`;
 
+  if (FIREBASE_STORAGE_BUCKET) {
+    const downloadToken = crypto.randomUUID();
+    const uploadUrl = `https://firebasestorage.googleapis.com/v0/b/${encodeURIComponent(
+      FIREBASE_STORAGE_BUCKET
+    )}/o?uploadType=media&name=${encodeURIComponent(storagePath)}`;
+
+    const fbRes = await fetch(uploadUrl, {
+      method: "POST",
+      headers: {
+        "Content-Type": mimeType,
+        "X-Goog-Upload-Metadata": JSON.stringify({
+          contentType: mimeType,
+          metadata: { firebaseStorageDownloadTokens: downloadToken },
+        }),
+      },
+      body: buffer,
+    });
+
+    const fbData = await fbRes.json();
+    if (!fbRes.ok) {
+      res.writeHead(500, corsHeaders);
+      res.end(
+        JSON.stringify({
+          ok: false,
+          error: fbData?.error?.message || "Firebase Storage upload failed",
+        })
+      );
+      return;
+    }
+
+    const token = fbData?.downloadTokens || downloadToken;
+    const publicUrl = `https://firebasestorage.googleapis.com/v0/b/${encodeURIComponent(
+      FIREBASE_STORAGE_BUCKET
+    )}/o/${encodeURIComponent(storagePath)}?alt=media&token=${encodeURIComponent(token)}`;
+
+    res.writeHead(200, corsHeaders);
+    res.end(
+      JSON.stringify({
+        ok: true,
+        storage: "firebase-storage",
+        fileName: safeName,
+        path: storagePath,
+        mimeType,
+        sizeBytes: buffer.length,
+        url: publicUrl,
+        uploadedAt: new Date().toISOString(),
+      })
+    );
+    return;
+  }
+
+  const dataUrl = `data:${mimeType};base64,${cleanBase64}`;
   res.writeHead(200, corsHeaders);
   res.end(
     JSON.stringify({
       ok: true,
-      fileName,
+      storage: "inline-data-url",
+      fileName: safeName,
       mimeType,
-      sizeBytes: approxBytes,
+      sizeBytes: buffer.length,
       url: dataUrl,
       uploadedAt: new Date().toISOString(),
     })
@@ -147,6 +203,7 @@ const server = http.createServer(async (req, res) => {
       JSON.stringify({
         ok: true,
         service: "seniya-server",
+        storageConfigured: Boolean(FIREBASE_STORAGE_BUCKET),
         endpoints: ["POST /", "POST /api/ai", "POST /api/notify", "POST /api/upload"],
       })
     );
