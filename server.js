@@ -3,11 +3,12 @@ import crypto from "node:crypto";
 
 const PORT = process.env.PORT || 3000;
 const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || "").trim();
+const GEMINI_MODEL = (process.env.GEMINI_MODEL || "gemini-2.5-flash").trim();
 const TELEGRAM_BOT_TOKEN = (process.env.TELEGRAM_BOT_TOKEN || "").trim();
 const TELEGRAM_CHAT_ID = (process.env.TELEGRAM_CHAT_ID || "").trim();
 const FIREBASE_STORAGE_BUCKET = (process.env.FIREBASE_STORAGE_BUCKET || "").trim();
 
-const OTP_TTL_MS = 3 * 60 * 1000; // 3 minutes
+const OTP_TTL_MS = 3 * 60 * 1000;
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -16,25 +17,16 @@ const corsHeaders = {
   "Content-Type": "application/json; charset=utf-8",
 };
 
-// Registered phone from Grage app: normalizedPhone -> { registeredAt, chatId }
 const appRegisteredPhones = new Map();
-// Latest phone entered in Grage app (for matching when user shares contact in Telegram)
 let latestAppPhone = "";
-// Active OTPs: normalizedPhone -> { code, expiresAt, chatId }
 const activeOtps = new Map();
 let lastUpdateId = 0;
 
 function normalizePhone(phone = "") {
   const digits = String(phone).replace(/\D/g, "");
-  if (digits.startsWith("251") && digits.length === 12) {
-    return `+${digits}`;
-  }
-  if (digits.startsWith("0") && digits.length === 10) {
-    return `+251${digits.slice(1)}`;
-  }
-  if (digits.length === 9) {
-    return `+251${digits}`;
-  }
+  if (digits.startsWith("251") && digits.length === 12) return `+${digits}`;
+  if (digits.startsWith("0") && digits.length === 10) return `+251${digits.slice(1)}`;
+  if (digits.length === 9) return `+251${digits}`;
   return digits ? `+${digits}` : "";
 }
 
@@ -47,18 +39,14 @@ async function readJsonBody(req, maxBytes = 10 * 1024 * 1024) {
   let raw = "";
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > maxBytes) {
-      throw new Error("Payload too large");
-    }
+    if (size > maxBytes) throw new Error("Payload too large");
     raw += chunk;
   }
   return raw ? JSON.parse(raw) : {};
 }
 
 async function telegramApi(method, payload) {
-  if (!TELEGRAM_BOT_TOKEN) {
-    return { ok: false, error: "TELEGRAM_BOT_TOKEN is not set" };
-  }
+  if (!TELEGRAM_BOT_TOKEN) return { ok: false, error: "TELEGRAM_BOT_TOKEN is not set" };
   const url = `https://api.telegram.org/bot${encodeURIComponent(TELEGRAM_BOT_TOKEN)}/${method}`;
   const res = await fetch(url, {
     method: "POST",
@@ -75,7 +63,7 @@ async function telegramApi(method, payload) {
 async function sendStartContactRequest(chatId) {
   const text =
     "👋 ሰላም! የ Grage መለያዎን ለማረጋገጥ፡-\n\n" +
-    "👇 ከታች በስልክዎ ግርጌ ያለውን ሰማያዊ ቁልፍ ይንኩ፡-\n" +
+    "👇 ከታች በስልክዎ ግርጌ ያለውን ቁልፍ ይንኩ፡-\n" +
     "[ 📱 ስልክ ቁጥር ያጋሩ (Share Contact) ]\n\n" +
     "💡 ቁልፉ ከስር ካልታየዎት፡- ከታች በመልዕክት መጻፊያው (Message bar) በቀኝ በኩል ያለውን የአራት ካሬዎች ምልክት [ 田 ] ይንኩ!";
 
@@ -141,9 +129,7 @@ async function pollTelegramUpdatesOnce() {
       timeout: "0",
       allowed_updates: JSON.stringify(["message"]),
     });
-    if (lastUpdateId > 0) {
-      params.set("offset", String(lastUpdateId));
-    }
+    if (lastUpdateId > 0) params.set("offset", String(lastUpdateId));
 
     const url = `https://api.telegram.org/bot${encodeURIComponent(
       TELEGRAM_BOT_TOKEN
@@ -162,8 +148,7 @@ async function pollTelegramUpdatesOnce() {
 
 async function handleRegisterPhone(req, res) {
   const { phone = "", appPhone = "" } = await readJsonBody(req);
-  const rawPhone = phone || appPhone;
-  const normalized = normalizePhone(rawPhone);
+  const normalized = normalizePhone(phone || appPhone);
 
   if (!normalized) {
     res.writeHead(400, corsHeaders);
@@ -257,7 +242,7 @@ async function handleSendOtp(req, res) {
       JSON.stringify({
         ok: false,
         matched: false,
-        error: "እባክዎን በአፑ ላይ ትክክለኛ ስልክ ቁጥርዎን ያስገቡ፤ ይህ ስህተት ነው።",
+        error: "በመጀመሪያ በTelegram ቦቱ ስልክ ቁጥርዎን ያጋሩ።",
       })
     );
     return;
@@ -315,9 +300,9 @@ async function handleAi(req, res) {
     return;
   }
 
-  const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(
-    GEMINI_API_KEY
-  )}`;
+  const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+    GEMINI_MODEL
+  )}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`;
   const apiRes = await fetch(geminiUrl, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -489,6 +474,7 @@ const server = http.createServer(async (req, res) => {
         ok: true,
         service: "seniya-server",
         appName: "Grage",
+        model: GEMINI_MODEL,
         storageConfigured: Boolean(FIREBASE_STORAGE_BUCKET),
         telegramConfigured: Boolean(TELEGRAM_BOT_TOKEN && TELEGRAM_CHAT_ID),
         endpoints: [
@@ -548,4 +534,5 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, "0.0.0.0", () => {
   console.log(`Server running on http://localhost:${PORT}`);
   pollTelegramUpdatesOnce();
+  setInterval(pollTelegramUpdatesOnce, 5000);
 });
