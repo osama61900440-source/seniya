@@ -13,9 +13,15 @@ const OTP_TTL_MS = 3 * 60 * 1000;
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Requested-With",
+  "Access-Control-Max-Age": "86400",
   "Content-Type": "application/json; charset=utf-8",
 };
+
+function sendJson(res, statusCode, payload) {
+  res.writeHead(statusCode, corsHeaders);
+  res.end(JSON.stringify(payload));
+}
 
 const appRegisteredPhones = new Map();
 let latestAppPhone = "";
@@ -34,7 +40,7 @@ function generateOtpCode() {
   return String(crypto.randomInt(100000, 999999));
 }
 
-async function readJsonBody(req, maxBytes = 10 * 1024 * 1024) {
+async function readJsonBody(req, maxBytes = 15 * 1024 * 1024) {
   let size = 0;
   let raw = "";
   for await (const chunk of req) {
@@ -151,27 +157,21 @@ async function handleRegisterPhone(req, res) {
   const normalized = normalizePhone(phone || appPhone);
 
   if (!normalized) {
-    res.writeHead(400, corsHeaders);
-    res.end(
-      JSON.stringify({
-        ok: false,
-        error: "እባክዎን በአፑ ላይ ትክክለኛ ስልክ ቁጥርዎን ያስገቡ፤ ይህ ስህተት ነው።",
-      })
-    );
+    sendJson(res, 400, {
+      ok: false,
+      error: "እባክዎን በአፑ ላይ ትክክለኛ ስልክ ቁጥርዎን ያስገቡ፤ ይህ ስህተት ነው።",
+    });
     return;
   }
 
   latestAppPhone = normalized;
   appRegisteredPhones.set(normalized, { registeredAt: Date.now(), chatId: "" });
 
-  res.writeHead(200, corsHeaders);
-  res.end(
-    JSON.stringify({
-      ok: true,
-      phone: normalized,
-      message: "ስልክ ቁጥሩ በGrage ተመዝግቧል። አሁን በTelegram ቦቱ /start ብለው ስልክ ቁጥርዎን ያጋሩ።",
-    })
-  );
+  sendJson(res, 200, {
+    ok: true,
+    phone: normalized,
+    message: "ስልክ ቁጥሩ በGrage ተመዝግቧል። አሁን በTelegram ቦቱ /start ብለው ስልክ ቁጥርዎን ያጋሩ።",
+  });
 }
 
 async function handleVerifyOtp(req, res) {
@@ -182,37 +182,28 @@ async function handleVerifyOtp(req, res) {
   const record = activeOtps.get(normalized);
   if (!record || Date.now() > record.expiresAt) {
     activeOtps.delete(normalized);
-    res.writeHead(400, corsHeaders);
-    res.end(
-      JSON.stringify({
-        ok: false,
-        error: "የይለፍ ቃሉ ጊዜው አልፎበታል (ከ3 ደቂቃ በላይ ሆኗል) ወይም አልተገኘም። እንደገና ይሞክሩ።",
-      })
-    );
+    sendJson(res, 400, {
+      ok: false,
+      error: "የይለፍ ቃሉ ጊዜው አልፎበታል (ከ3 ደቂቃ በላይ ሆኗል) ወይም አልተገኘም። እንደገና ይሞክሩ።",
+    });
     return;
   }
 
   if (record.code !== inputOtp) {
-    res.writeHead(400, corsHeaders);
-    res.end(
-      JSON.stringify({
-        ok: false,
-        error: "የገቡት የይለፍ ቃል (OTP) ትክክል አይደለም።",
-      })
-    );
+    sendJson(res, 400, {
+      ok: false,
+      error: "የገቡት የይለፍ ቃል (OTP) ትክክል አይደለም።",
+    });
     return;
   }
 
   activeOtps.delete(normalized);
-  res.writeHead(200, corsHeaders);
-  res.end(
-    JSON.stringify({
-      ok: true,
-      verified: true,
-      phone: normalized,
-      message: "በተሳካ ሁኔታ ተረጋግጧል።",
-    })
-  );
+  sendJson(res, 200, {
+    ok: true,
+    verified: true,
+    phone: normalized,
+    message: "በተሳካ ሁኔታ ተረጋግጧል።",
+  });
 }
 
 async function handleSendOtp(req, res) {
@@ -223,28 +214,22 @@ async function handleSendOtp(req, res) {
   const normalizedShared = normalizePhone(sharedPhone);
 
   if (!normalizedApp || !normalizedShared || normalizedApp !== normalizedShared) {
-    res.writeHead(400, corsHeaders);
-    res.end(
-      JSON.stringify({
-        ok: false,
-        matched: false,
-        error: "እባክዎን በአፑ ላይ ትክክለኛ ስልክ ቁጥርዎን ያስገቡ፤ ይህ ስህተት ነው።",
-      })
-    );
+    sendJson(res, 400, {
+      ok: false,
+      matched: false,
+      error: "እባክዎን በአፑ ላይ ትክክለኛ ስልክ ቁጥርዎን ያስገቡ፤ ይህ ስህተት ነው።",
+    });
     return;
   }
 
   const entry = appRegisteredPhones.get(normalizedApp);
   const targetChatId = entry?.chatId || TELEGRAM_CHAT_ID;
   if (!targetChatId) {
-    res.writeHead(400, corsHeaders);
-    res.end(
-      JSON.stringify({
-        ok: false,
-        matched: false,
-        error: "በመጀመሪያ በTelegram ቦቱ ስልክ ቁጥርዎን ያጋሩ።",
-      })
-    );
+    sendJson(res, 400, {
+      ok: false,
+      matched: false,
+      error: "በመጀመሪያ በTelegram ቦቱ ስልክ ቁጥርዎን ያጋሩ።",
+    });
     return;
   }
 
@@ -262,41 +247,33 @@ async function handleSendOtp(req, res) {
   });
 
   if (!tgRes.ok) {
-    res.writeHead(500, corsHeaders);
-    res.end(
-      JSON.stringify({
-        ok: false,
-        matched: true,
-        error: `የTelegram መልዕክት መላክ አልተቻለም: ${tgRes.error}`,
-      })
-    );
+    sendJson(res, 500, {
+      ok: false,
+      matched: true,
+      error: `የTelegram መልዕክት መላክ አልተቻለም: ${tgRes.error}`,
+    });
     return;
   }
 
-  res.writeHead(200, corsHeaders);
-  res.end(
-    JSON.stringify({
-      ok: true,
-      matched: true,
-      phone: normalizedApp,
-      otp: otpCode,
-      expiresInSeconds: 180,
-      message: "የይለፍ ቃል (OTP) ለ3 ደቂቃ የሚቆይ ወደ Telegram ተልኳል።",
-    })
-  );
+  sendJson(res, 200, {
+    ok: true,
+    matched: true,
+    phone: normalizedApp,
+    otp: otpCode,
+    expiresInSeconds: 180,
+    message: "የይለፍ ቃል (OTP) ለ3 ደቂቃ የሚቆይ ወደ Telegram ተልኳል።",
+  });
 }
 
 async function handleAi(req, res) {
   if (!GEMINI_API_KEY) {
-    res.writeHead(500, corsHeaders);
-    res.end(JSON.stringify({ ok: false, error: "GEMINI_API_KEY is not set" }));
+    sendJson(res, 500, { ok: false, error: "GEMINI_API_KEY is not set" });
     return;
   }
 
   const { message } = await readJsonBody(req);
   if (!message || !String(message).trim()) {
-    res.writeHead(400, corsHeaders);
-    res.end(JSON.stringify({ ok: false, error: "Missing message" }));
+    sendJson(res, 400, { ok: false, error: "Missing message" });
     return;
   }
 
@@ -317,15 +294,13 @@ async function handleAi(req, res) {
     data?.error?.message ??
     "ምንም ምላሽ አልተገኘም";
 
-  res.writeHead(apiRes.ok ? 200 : 500, corsHeaders);
-  res.end(JSON.stringify({ ok: apiRes.ok, reply }));
+  sendJson(res, apiRes.ok ? 200 : 500, { ok: apiRes.ok, reply });
 }
 
 async function handleNotify(req, res) {
   const { title = "ማሳወቂያ", body = "", target = "all", meta = {} } = await readJsonBody(req);
   if (!body && !title) {
-    res.writeHead(400, corsHeaders);
-    res.end(JSON.stringify({ ok: false, error: "Missing notification content" }));
+    sendJson(res, 400, { ok: false, error: "Missing notification content" });
     return;
   }
 
@@ -339,7 +314,7 @@ async function handleNotify(req, res) {
   };
 
   const deliveredVia = ["server-queue"];
-  let telegramStatus = {
+  const telegramStatus = {
     configured: Boolean(TELEGRAM_BOT_TOKEN && TELEGRAM_CHAT_ID),
     sent: false,
     error: null,
@@ -362,90 +337,73 @@ async function handleNotify(req, res) {
     telegramStatus.error = "TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID not set";
   }
 
-  res.writeHead(200, corsHeaders);
-  res.end(
-    JSON.stringify({
-      ok: true,
-      deliveredVia,
-      telegram: telegramStatus,
-      notification,
-    })
-  );
+  sendJson(res, 200, {
+    ok: true,
+    deliveredVia,
+    telegram: telegramStatus,
+    notification,
+  });
 }
 
 async function handleUpload(req, res) {
   const { fileName = "photo.jpg", mimeType = "image/jpeg", base64 = "" } = await readJsonBody(req);
   if (!base64 || typeof base64 !== "string") {
-    res.writeHead(400, corsHeaders);
-    res.end(JSON.stringify({ ok: false, error: "Missing base64 image data" }));
+    sendJson(res, 400, { ok: false, error: "Missing base64 image data" });
     return;
   }
 
   const cleanBase64 = base64.includes(",") ? base64.split(",")[1] : base64;
   const buffer = Buffer.from(cleanBase64, "base64");
   if (!buffer.length) {
-    res.writeHead(400, corsHeaders);
-    res.end(JSON.stringify({ ok: false, error: "Invalid image data" }));
+    sendJson(res, 400, { ok: false, error: "Invalid image data" });
     return;
   }
 
   const safeName = String(fileName).replace(/[^a-zA-Z0-9._-]/g, "_");
   const storagePath = `seniya-pos7/${Date.now()}-${safeName}`;
 
-  if (IMGBB_API_KEY) {
-    const form = new URLSearchParams();
-    form.append("key", IMGBB_API_KEY);
-    form.append("image", cleanBase64);
-    form.append("name", storagePath);
-
-    const imgbbRes = await fetch("https://api.imgbb.com/1/upload", {
-      method: "POST",
-      body: form,
-    });
-
-    const imgbbData = await imgbbRes.json().catch(() => ({}));
-    if (!imgbbRes.ok || !imgbbData?.success) {
-      res.writeHead(502, corsHeaders);
-      res.end(
-        JSON.stringify({
-          ok: false,
-          error: imgbbData?.error?.message || "ImgBB upload failed",
-        })
-      );
-      return;
-    }
-
-    const imageUrl = imgbbData?.data?.display_url || imgbbData?.data?.url || "";
-    res.writeHead(200, corsHeaders);
-    res.end(
-      JSON.stringify({
-        ok: true,
-        storage: "imgbb",
-        fileName: safeName,
-        path: storagePath,
-        mimeType,
-        sizeBytes: buffer.length,
-        url: imageUrl,
-        deleteUrl: imgbbData?.data?.delete_url || null,
-        uploadedAt: new Date().toISOString(),
-      })
-    );
+  if (!IMGBB_API_KEY) {
+    sendJson(res, 500, { ok: false, error: "IMGBB_API_KEY is not configured on server" });
     return;
   }
 
-  const dataUrl = `data:${mimeType};base64,${cleanBase64}`;
-  res.writeHead(200, corsHeaders);
-  res.end(
-    JSON.stringify({
-      ok: true,
-      storage: "inline-data-url",
-      fileName: safeName,
-      mimeType,
-      sizeBytes: buffer.length,
-      url: dataUrl,
-      uploadedAt: new Date().toISOString(),
-    })
-  );
+  const form = new URLSearchParams();
+  form.append("key", IMGBB_API_KEY);
+  form.append("image", cleanBase64);
+  form.append("name", storagePath);
+
+  const imgbbRes = await fetch("https://api.imgbb.com/1/upload", {
+    method: "POST",
+    body: form,
+  });
+
+  const imgbbData = await imgbbRes.json().catch(() => ({}));
+  if (!imgbbRes.ok || !imgbbData?.success) {
+    sendJson(res, 502, {
+      ok: false,
+      error: imgbbData?.error?.message || "ImgBB upload failed",
+    });
+    return;
+  }
+
+  const imageUrl = imgbbData?.data?.display_url || imgbbData?.data?.url || "";
+  if (!imageUrl) {
+    sendJson(res, 502, { ok: false, error: "ImgBB returned no image URL" });
+    return;
+  }
+
+  sendJson(res, 200, {
+    ok: true,
+    storage: "imgbb",
+    fileName: safeName,
+    path: storagePath,
+    mimeType,
+    sizeBytes: buffer.length,
+    url: imageUrl,
+    imageUrl,
+    deleteUrl: imgbbData?.data?.delete_url || null,
+    uploadedAt: new Date().toISOString(),
+  });
 }
 
 const server = http.createServer(async (req, res) => {
@@ -458,32 +416,29 @@ const server = http.createServer(async (req, res) => {
   const urlPath = (req.url || "/").split("?")[0];
 
   if (req.method === "GET" && (urlPath === "/" || urlPath === "/health")) {
-    res.writeHead(200, corsHeaders);
-    res.end(
-      JSON.stringify({
-        ok: true,
-        service: "seniya-server",
-        appName: "Grage",
-        model: GEMINI_MODEL,
-        imgbbConfigured: Boolean(IMGBB_API_KEY),
-        telegramConfigured: Boolean(TELEGRAM_BOT_TOKEN && TELEGRAM_CHAT_ID),
-        endpoints: [
-          "POST /",
-          "POST /api/ai",
-          "POST /api/notify",
-          "POST /api/upload",
-          "POST /api/register-phone",
-          "POST /api/send-otp",
-          "POST /api/verify-otp",
-        ],
-      })
-    );
+    sendJson(res, 200, {
+      ok: true,
+      service: "seniya-server",
+      appName: "Grage",
+      model: GEMINI_MODEL,
+      imgbbConfigured: Boolean(IMGBB_API_KEY),
+      telegramConfigured: Boolean(TELEGRAM_BOT_TOKEN && TELEGRAM_CHAT_ID),
+      corsEnabled: true,
+      endpoints: [
+        "POST /",
+        "POST /api/ai",
+        "POST /api/notify",
+        "POST /api/upload",
+        "POST /api/register-phone",
+        "POST /api/send-otp",
+        "POST /api/verify-otp",
+      ],
+    });
     return;
   }
 
   if (req.method !== "POST") {
-    res.writeHead(405, corsHeaders);
-    res.end(JSON.stringify({ ok: false, error: "Use POST" }));
+    sendJson(res, 405, { ok: false, error: "Use POST" });
     return;
   }
 
@@ -513,11 +468,9 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    res.writeHead(404, corsHeaders);
-    res.end(JSON.stringify({ ok: false, error: "Endpoint not found" }));
+    sendJson(res, 404, { ok: false, error: "Endpoint not found" });
   } catch (err) {
-    res.writeHead(500, corsHeaders);
-    res.end(JSON.stringify({ ok: false, error: err.message || "Server error" }));
+    sendJson(res, 500, { ok: false, error: err.message || "Server error" });
   }
 });
 
