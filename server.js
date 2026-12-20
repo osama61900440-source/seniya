@@ -1,7 +1,7 @@
 import http from "node:http";
 import crypto from "node:crypto";
 
-const PORT = process.env.PORT || 3000;
+const PORT = Number(process.env.PORT || 3000);
 const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || "").trim();
 const GEMINI_MODEL = (process.env.GEMINI_MODEL || "gemini-3.5-flash-lite").trim();
 const TELEGRAM_BOT_TOKEN = (process.env.TELEGRAM_BOT_TOKEN || "").trim();
@@ -51,10 +51,20 @@ async function readJsonBody(req, maxBytes = 15 * 1024 * 1024) {
   return raw ? JSON.parse(raw) : {};
 }
 
+async function fetchWithTimeout(url, options = {}, timeoutMs = 25000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function telegramApi(method, payload) {
   if (!TELEGRAM_BOT_TOKEN) return { ok: false, error: "TELEGRAM_BOT_TOKEN is not set" };
   const url = `https://api.telegram.org/bot${encodeURIComponent(TELEGRAM_BOT_TOKEN)}/${method}`;
-  const res = await fetch(url, {
+  const res = await fetchWithTimeout(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -140,15 +150,15 @@ async function pollTelegramUpdatesOnce() {
     const url = `https://api.telegram.org/bot${encodeURIComponent(
       TELEGRAM_BOT_TOKEN
     )}/getUpdates?${params.toString()}`;
-    const res = await fetch(url);
+    const res = await fetchWithTimeout(url, {}, 10000);
     const data = await res.json().catch(() => ({}));
     if (res.ok && data.ok && Array.isArray(data.result)) {
       for (const update of data.result) {
         await processTelegramUpdate(update);
       }
     }
-  } catch {
-    // Ignore transient network errors
+  } catch (err) {
+    console.warn("[telegram-poll]", err?.message || err);
   }
 }
 
@@ -280,7 +290,7 @@ async function handleAi(req, res) {
   const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
     GEMINI_MODEL
   )}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`;
-  const apiRes = await fetch(geminiUrl, {
+  const apiRes = await fetchWithTimeout(geminiUrl, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -363,34 +373,46 @@ async function handleUpload(req, res) {
   const storagePath = `seniya-pos7/${Date.now()}-${safeName}`;
 
   if (!IMGBB_API_KEY) {
+    console.error("[upload] IMGBB_API_KEY is missing");
     sendJson(res, 500, { ok: false, error: "IMGBB_API_KEY is not configured on server" });
     return;
   }
 
+  console.log(`[upload] start file=${safeName} bytes=${buffer.length}`);
+
   const form = new URLSearchParams();
   form.append("key", IMGBB_API_KEY);
   form.append("image", cleanBase64);
-  form.append("name", storagePath);
+  form.append("name", safeName);
 
-  const imgbbRes = await fetch("https://api.imgbb.com/1/upload", {
-    method: "POST",
-    body: form,
-  });
+  const imgbbRes = await fetchWithTimeout(
+    "https://api.imgbb.com/1/upload",
+    {
+      method: "POST",
+      body: form,
+    },
+    30000
+  );
 
   const imgbbData = await imgbbRes.json().catch(() => ({}));
   if (!imgbbRes.ok || !imgbbData?.success) {
+    const errMsg = imgbbData?.error?.message || `ImgBB upload failed (${imgbbRes.status})`;
+    console.error(`[upload] failed file=${safeName} reason=${errMsg}`);
     sendJson(res, 502, {
       ok: false,
-      error: imgbbData?.error?.message || "ImgBB upload failed",
+      error: errMsg,
     });
     return;
   }
 
   const imageUrl = imgbbData?.data?.display_url || imgbbData?.data?.url || "";
   if (!imageUrl) {
+    console.error(`[upload] no url returned file=${safeName}`);
     sendJson(res, 502, { ok: false, error: "ImgBB returned no image URL" });
     return;
   }
+
+  console.log(`[upload] ok file=${safeName} url=${imageUrl}`);
 
   sendJson(res, 200, {
     ok: true,
@@ -407,13 +429,14 @@ async function handleUpload(req, res) {
 }
 
 const server = http.createServer(async (req, res) => {
+  const urlPath = (req.url || "/").split("?")[0];
+  console.log(`[req] ${req.method} ${urlPath}`);
+
   if (req.method === "OPTIONS") {
     res.writeHead(204, corsHeaders);
     res.end();
     return;
   }
-
-  const urlPath = (req.url || "/").split("?")[0];
 
   if (req.method === "GET" && (urlPath === "/" || urlPath === "/health")) {
     sendJson(res, 200, {
@@ -470,7 +493,9 @@ const server = http.createServer(async (req, res) => {
 
     sendJson(res, 404, { ok: false, error: "Endpoint not found" });
   } catch (err) {
-    sendJson(res, 500, { ok: false, error: err.message || "Server error" });
+    const message = err?.name === "AbortError" ? "Upstream request timed out" : err?.message || "Server error";
+    console.error(`[err] ${req.method} ${urlPath} -> ${message}`);
+    sendJson(res, 500, { ok: false, error: message });
   }
 });
 
