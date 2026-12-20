@@ -6,7 +6,7 @@ const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || "").trim();
 const GEMINI_MODEL = (process.env.GEMINI_MODEL || "gemini-3.5-flash-lite").trim();
 const TELEGRAM_BOT_TOKEN = (process.env.TELEGRAM_BOT_TOKEN || "").trim();
 const TELEGRAM_CHAT_ID = (process.env.TELEGRAM_CHAT_ID || "").trim();
-const FIREBASE_STORAGE_BUCKET = (process.env.FIREBASE_STORAGE_BUCKET || "").trim();
+const IMGBB_API_KEY = (process.env.IMGBB_API_KEY || "").trim();
 
 const OTP_TTL_MS = 3 * 60 * 1000;
 
@@ -392,51 +392,41 @@ async function handleUpload(req, res) {
   const safeName = String(fileName).replace(/[^a-zA-Z0-9._-]/g, "_");
   const storagePath = `seniya-pos7/${Date.now()}-${safeName}`;
 
-  if (FIREBASE_STORAGE_BUCKET) {
-    const downloadToken = crypto.randomUUID();
-    const uploadUrl = `https://firebasestorage.googleapis.com/v0/b/${encodeURIComponent(
-      FIREBASE_STORAGE_BUCKET
-    )}/o?uploadType=media&name=${encodeURIComponent(storagePath)}`;
+  if (IMGBB_API_KEY) {
+    const form = new URLSearchParams();
+    form.append("key", IMGBB_API_KEY);
+    form.append("image", cleanBase64);
+    form.append("name", storagePath);
 
-    const fbRes = await fetch(uploadUrl, {
+    const imgbbRes = await fetch("https://api.imgbb.com/1/upload", {
       method: "POST",
-      headers: {
-        "Content-Type": mimeType,
-        "X-Goog-Upload-Metadata": JSON.stringify({
-          contentType: mimeType,
-          metadata: { firebaseStorageDownloadTokens: downloadToken },
-        }),
-      },
-      body: buffer,
+      body: form,
     });
 
-    const fbData = await fbRes.json().catch(() => ({}));
-    if (!fbRes.ok) {
-      res.writeHead(500, corsHeaders);
+    const imgbbData = await imgbbRes.json().catch(() => ({}));
+    if (!imgbbRes.ok || !imgbbData?.success) {
+      res.writeHead(502, corsHeaders);
       res.end(
         JSON.stringify({
           ok: false,
-          error: fbData?.error?.message || "Firebase Storage upload failed",
+          error: imgbbData?.error?.message || "ImgBB upload failed",
         })
       );
       return;
     }
 
-    const token = fbData?.downloadTokens || downloadToken;
-    const publicUrl = `https://firebasestorage.googleapis.com/v0/b/${encodeURIComponent(
-      FIREBASE_STORAGE_BUCKET
-    )}/o/${encodeURIComponent(storagePath)}?alt=media&token=${encodeURIComponent(token)}`;
-
+    const imageUrl = imgbbData?.data?.display_url || imgbbData?.data?.url || "";
     res.writeHead(200, corsHeaders);
     res.end(
       JSON.stringify({
         ok: true,
-        storage: "firebase-storage",
+        storage: "imgbb",
         fileName: safeName,
         path: storagePath,
         mimeType,
         sizeBytes: buffer.length,
-        url: publicUrl,
+        url: imageUrl,
+        deleteUrl: imgbbData?.data?.delete_url || null,
         uploadedAt: new Date().toISOString(),
       })
     );
@@ -475,7 +465,7 @@ const server = http.createServer(async (req, res) => {
         service: "seniya-server",
         appName: "Grage",
         model: GEMINI_MODEL,
-        storageConfigured: Boolean(FIREBASE_STORAGE_BUCKET),
+        imgbbConfigured: Boolean(IMGBB_API_KEY),
         telegramConfigured: Boolean(TELEGRAM_BOT_TOKEN && TELEGRAM_CHAT_ID),
         endpoints: [
           "POST /",
