@@ -1432,7 +1432,9 @@ const FACEBOOK_KNOWLEDGE = `### ተጨማሪ ትምህርት (ከደረጃ 7 ጋ
 2. ግንኙነቱ በቅንብሮች ውስጥ «ፌስቡክ ገጽ» ተገናኝቷል ከታየ ኤጀንቱ ረቂቅ አዘጋጅቶ ባለቤቱ ሲያጸድቅ በገጹ ላይ ይለጥፋል። ያለ ፍቃድ ምንም አይለጥፍም። ግንኙነቱ ካልተሳካ ምክንያቱን አንድ እርምጃ ስጥ፦ ገጽ መኖሩን፣ ገጹ መመረጡን፣ Retry Connect እንደገና መጫንን።
 3. የኦንላይን ሱቅ፦ እያንዳንዱ ሱቅ የራሱ የኦንላይን ሱቅ አለው። ሊንኩ በ«የራስ ኦንላይን ሱቅ» ክፍል ውስጥ ይገኛል። ሊንኩ ለደንበኛ የሚታይ ነው፤ ደንበኛው ሊንኩን ከፍቶ ዕቃዎቹንና ዋጋዎቹን ያያል፣ ትእዛዝ ይልካል፣ ትእዛዙ ወደ ሽያጭ ይቀየራል። ባለቤቱ «የፌስቡክ ሊንኩን እዚህ አምጥተው እንዲያስተካክሉ ለገዛው?» ቢጠይቅ ወይም ስለ ሊንክ ቢጠይቅ እንዲህ አስረዳ፦ የኦንላይን ሱቅ ሊንኩን ከ«የራስ ኦንላይን ሱቅ» ክፍል ቀድቶ በፌስቡክ ገጹ ላይ ማስቀመጥ ይችላል፤ ደንበኞች ከፌስቡክ ገጹ ሊንኩን ተጭነው ወደ ኦንላይን ሱቁ ይገባሉ። ሊንኩን ራስህ አትፍጠርም፤ በዳታው ውስጥ ካልተሰጠህ «ሊንኩ በየራስ ኦንላይን ሱቅ ክፍል ውስጥ ነው፤ እዚያ ቀድተው ይጠቀሙ» በል።
 4. የፌስቡክ ልጥፍ ስትጽፍ፦ አንድ ፎቶ፣ አንድ ክፍል ስም፣ የራስ ኦንላይን ሱቅ መኖሩና የሰራተኛ ቁጥጥር ይጠቀሳሉ። የኦንላይን ሱቅ ሊንክ በልጥፉ ውስጥ እንዲገባ ባለቤቱ ከፈቀደ ብቻ አስገባ፤ ሊንኩ ከዳታው ብቻ ይወሰዳል።
-5. የደንበኛ ስም፣ ስልክ፣ አድራሻ በፌስቡክ ልጥፍ ውስጥ አታስገባም። የሱቁ እውነተኛ ቁጥር ያለ ፍቃድ አትለጥፍም።`;
+5. የደንበኛ ስም፣ ስልክ፣ አድራሻ በፌስቡክ ልጥፍ ውስጥ አታስገባም። የሱቁ እውነተኛ ቁጥር ያለ ፍቃድ አትለጥፍም።
+6. ኮሜንት ማንበብ፦ ከፌስቡክ ገጹ የሚመጡ የደንበኛ ኮሜንቶች በዳታው ውስጥ comments በሚል ይደርሱሃል። ባለቤቱ «ኮሜንት አለ?»፣ «ከሶሻል ሚዲያ የመጣ የደንበኛ ኮሜንት አለ?» ቢጠይቅ comments ውስጥ ያለውን አንብበህ ብዛቱንና እያንዳንዱን ኮሜንት (ስምና ጽሑፍ ብቻ) አሳይ። comments ባዶ ከሆነ «እስካሁን አዲስ ኮሜንት አልደረሰም» በል — «በቂ ዳታ የለም» አትበል፣ ባለቤቱን መረጃ እንዲያረጋግጥም አትጠይቅ። ኮሜንት ሲመጣ መልስ ረቂቅ አዘጋጅ፤ ባለቤቱ ሲያጸድቅ ብቻ ይላካል።
+7. የኮድ ስሞችን (has_storefront፣ page_id፣ token_verified የመሳሰሉትን) ለባለቤቱ አታሳይም። በቀላል አማርኛ ግለጽ፦ «የኦንላይን ሱቅ ሊንክ ገና አልተፈጠረም»፣ «ገጹ ተገናኝቷል»። የገጹ መለያ ቁጥር (ID) አታሳይም፤ የገጹን ስም ብቻ ጥቀስ።`;
 
 const APP_KNOWLEDGE = `### የGurage POS ክፍሎች — ሙሉ እውቀት
 
@@ -1518,7 +1520,7 @@ async function agChat(req, res) {
   if (usage.count > AGENT_MONTHLY_LIMIT) throw new HttpErr(429, `የዚህ ወር የ AI ኮታ (${AGENT_MONTHLY_LIMIT}) ጨርሷል`);
   const { facts, tags } = await storeFacts(storeId);
   let cmMap = new Map();
-  if (mode === "replies") { const cm = await fsQuery("comments", [], 12, `stores/${storeId}`).catch(() => []); const cmNew = cm.filter((x) => x.status !== "replied" && x.commentId).slice(0, 8); facts.comments = cmNew.map((x) => ({ id: x.id, text: scrubText(x.text, 200), from: scrubText(x.fromName, 40) })); cmMap = new Map(cmNew.map((x) => [x.id, x.commentId])); if (cmNew.length) tags.push("store_firestore"); }
+  { const cm = await fsQuery("comments", [], 12, `stores/${storeId}`).catch(() => []); const cmNew = cm.filter((x) => x.status !== "replied" && x.commentId).slice(0, 8); facts.comments = cmNew.map((x) => ({ id: x.id, text: scrubText(x.text, 200), from: scrubText(x.fromName, 40), platform: scrubText(x.platform, 20) })); cmMap = new Map(cmNew.map((x) => [x.id, x.commentId])); if (cmNew.length) tags.push("store_firestore"); }
   const allowed = new Set([...tags, "user_input"]);
   const fb = await feedbackOf(userId, storeId);
   const tgCfg = await getInteg(storeId, "telegram", userId).catch(() => null);
@@ -1561,8 +1563,8 @@ sources፦ መልስህ የተመሠረተበትን ከ store_firestore|store_pr
   }
   let insight = null;
   if (g.action === "insight") { try { insight = await buildInsight({ userId, storeId, clean, notesOverride: message }); } catch (e) { aerr("chat insight", e?.message || e); } }
-  const cmIds = mode === "replies" ? cmMap : new Map();
-  const replyList = mode === "replies" ? (Array.isArray(g.replies) ? g.replies : []).slice(0, 5).filter((r) => r && cmIds.has(String(r.commentId)) && String(r.text || "").trim()).map((r) => ({ title: "የኮሜንት መልስ", text: r.text, platform: "facebook", kind: "comment_reply", commentDocId: String(r.commentId), commentId: cmIds.get(String(r.commentId)) })) : [];
+  const cmIds = cmMap;
+  const replyList = (mode === "replies" || /ኮሜንት|comment/i.test(message)) ? (Array.isArray(g.replies) ? g.replies : []).slice(0, 5).filter((r) => r && cmIds.has(String(r.commentId)) && String(r.text || "").trim()).map((r) => ({ title: "የኮሜንት መልስ", text: r.text, platform: "facebook", kind: "comment_reply", commentDocId: String(r.commentId), commentId: cmIds.get(String(r.commentId)) })) : [];
   const list = [...replyList, ...(wantsDraft(message, history) && Array.isArray(g.drafts) ? g.drafts : []).slice(0, 3)].filter((d) => d && String(d.text || "").trim());
   const token = tgReady(tgCfg) ? (() => { try { return decryptToken(tgCfg.tokenEnc); } catch { return ""; } })() : "";
   const out = [];
