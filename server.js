@@ -1538,6 +1538,23 @@ async function metaConnection(storeId, userId) {
   }
   return { connected: connected && verified, page_id: connected ? String(m.pageId) : "", page_name: connected ? scrubText(m.pageName, 80) : "", token_verified: connected && verified, last_error: lastErr, pending_review: !META_ALLOW_PAGE_SCOPES && !connected };
 }
+/* Read recent Page comments directly from Graph (webhook may miss some). Stores new ones, returns list. */
+async function fetchPageComments(storeId, userId) {
+  const m = await getInteg(storeId, "meta", userId).catch(() => null);
+  if (!m || m.status !== "connected" || !m.pageId || !m.tokenEnc) return [];
+  const token = decryptToken(m.tokenEnc);
+  const r = await fetchWithTimeout(`${GRAPH}/${encodeURIComponent(m.pageId)}/posts?fields=id,comments.limit(10){id,message,from,created_time}&limit=5`, { headers: { Authorization: `Bearer ${token}` } }, 8000);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || !Array.isArray(j.data)) return [];
+  const out = [];
+  for (const post of j.data) for (const c of (post.comments?.data || [])) {
+    if (!c.id || !c.message) continue;
+    const docId = String(c.id).replace(/[^\w-]/g, "_");
+    out.push({ id: docId, commentId: String(c.id), text: scrubText(c.message, 200), from: scrubText(c.from?.name, 40), platform: "facebook" });
+    try { const ex = await fsGet(`stores/${storeId}/comments/${docId}`); if (!ex) await fsCreate(`stores/${storeId}/comments/${docId}`, { userId, storeId, platform: "facebook", commentId: String(c.id), postId: String(post.id || ""), text: scrubText(c.message, 1000), fromName: scrubText(c.from?.name, 80), status: "new", createdAt: Date.now() }); } catch { /* store best-effort */ }
+  }
+  return out.slice(0, 8);
+}
 async function agChat(req, res) {
   const { userId, storeId, clean, agent } = await authStore(await readJsonBody(req, 9_000_000));
   if (!rateOk(`chat:${userId}`, 12)) throw new HttpErr(429, "ብዙ ጥያቄ ተልኳል — ጥቂት ቆይተው ይሞክሩ");
@@ -1553,6 +1570,7 @@ async function agChat(req, res) {
   const { facts, tags } = await storeFacts(storeId);
   let cmMap = new Map();
   { const cm = await fsQuery("comments", [], 12, `stores/${storeId}`).catch(() => []); const cmNew = cm.filter((x) => x.status !== "replied" && x.commentId).slice(0, 8); facts.comments = cmNew.map((x) => ({ id: x.id, text: scrubText(x.text, 200), from: scrubText(x.fromName, 40), platform: scrubText(x.platform, 20) })); cmMap = new Map(cmNew.map((x) => [x.id, x.commentId])); if (cmNew.length) tags.push("store_firestore"); }
+  if (mode === "replies" || /ኮሜንት|comment/i.test(message)) { const live = await fetchPageComments(storeId, userId).catch(() => []); if (live.length) { const seen = new Set(facts.comments.map((x) => x.id)); for (const c of live) if (!seen.has(c.id)) { facts.comments.push({ id: c.id, text: c.text, from: c.from, platform: "facebook" }); cmMap.set(c.id, c.commentId); } if (!tags.includes("store_firestore")) tags.push("store_firestore"); } }
   const allowed = new Set([...tags, "user_input"]);
   const fb = await feedbackOf(userId, storeId);
   const tgCfg = await getInteg(storeId, "telegram", userId).catch(() => null);
