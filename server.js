@@ -1854,6 +1854,18 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (req.method === "GET" && (urlPath === "/privacy-policy" || urlPath === "/terms" || urlPath === "/data-deletion")) {
+    const pages = {
+      "/privacy-policy": ["Gurage POS — Privacy Policy", "Gurage POS is a shop sales, stock, credit and report app. We only process shop data the owner enters: sales, products, expenses, credit and reports. Customer phone numbers and addresses are never given to the marketing agent. When the owner connects Facebook or Instagram, we use that access only to manage the owner's Page/account and prepare posts; nothing is posted without the owner's approval. Access tokens are stored encrypted on the server and are never sold or shared. To delete data, disconnect the account in the app or follow https://osama61900440-source.github.io/gurage-/ . Contact: https://t.me/GuragePOS_Official"],
+      "/terms": ["Gurage POS — Terms of Service", "By using Gurage POS, the shop owner is responsible for the accuracy of the shop data they enter. The marketing agent only prepares drafts; nothing is posted to Facebook, Instagram or any platform without the owner's approval. The service is provided as-is. The owner may disconnect any account at any time. Contact: https://t.me/GuragePOS_Official"],
+      "/data-deletion": ["Gurage POS — Data Deletion", "To delete your data: 1) In the app, open marketing agent settings and disconnect Facebook/Instagram; stored tokens are deleted. 2) In Facebook Settings > Apps and websites, remove Gurage POS. 3) To delete all shop data, contact https://t.me/GuragePOS_Official and we will delete it within 7 days."],
+    };
+    const [title, body] = pages[urlPath];
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    res.end(`<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title></head><body style="font-family:sans-serif;max-width:720px;margin:24px auto;padding:0 16px;line-height:1.7"><h1>${title}</h1><p>${body}</p></body></html>`);
+    return;
+  }
+
   if (req.method === "GET" && urlPath !== "/" && urlPath !== "/health") {
     try { if (await agentRoute(req, res, urlPath)) return; } catch (e) { sendJson(res, 500, { ok: false, error: "Server error" }); return; }
   }
