@@ -1619,7 +1619,7 @@ const META_REDIRECT_URI = (process.env.META_REDIRECT_URI || "").trim();
 const OAUTH_REDIRECT = (platform) => (platform === "meta" && /^https:\/\//.test(META_REDIRECT_URI) ? META_REDIRECT_URI : `${PUBLIC_BASE_URL}/api/integrations/${platform}/callback`);
 const META_PAGE_SCOPES = ["pages_show_list", "pages_manage_posts", "pages_read_engagement", "pages_manage_metadata", "instagram_basic", "instagram_content_publish"];
 const META_ALLOW_PAGE_SCOPES = !/^(0|false|no)$/i.test((process.env.META_ALLOW_PAGE_SCOPES || "true").trim());
-const META_OAUTH_SCOPES = (process.env.META_OAUTH_SCOPES || "public_profile,email,pages_show_list,pages_manage_posts,pages_read_engagement,pages_manage_metadata,instagram_basic,instagram_content_publish").split(/[\s,]+/).map((x) => x.trim()).filter(Boolean);
+const META_OAUTH_SCOPES = (process.env.META_OAUTH_SCOPES || "public_profile,pages_show_list,pages_manage_posts,pages_read_engagement,pages_manage_metadata,instagram_basic,instagram_content_publish").split(/[\s,]+/).map((x) => x.trim()).filter(Boolean);
 /* Pre-flight: validates env + redirect + scopes against an allowlist BEFORE any Meta URL is produced. Never returns secrets. */
 function metaPreflight() {
   const fail = (errorCode, message, invalidScopes = []) => ({ ok: false, errorCode, invalidScopes, message });
