@@ -1931,6 +1931,16 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (req.method === "GET" && urlPath === "/api/competitor/daily") {
+    try {
+      const rows = await fsQuery("competitor_sources", [], 50).catch(() => []);
+      const items = (rows || []).map(r => r.fields || r).filter(x => x && (x.sourceName || x.name));
+      items.sort((a,b)=>String(b.verifiedDate||"").localeCompare(String(a.verifiedDate||"")));
+      const today = new Date().toISOString().slice(0,10);
+      const item = items.find(x=>String(x.verifiedDate||"").startsWith(today)) || items[0] || null;
+      return sendJson(res, 200, { ok:true, item, message: item ? "" : "የተረጋገጠ መረጃ አልተገኘም" });
+    } catch(e){ return sendJson(res, 200, { ok:true, item:null, message:"የተረጋገጠ መረጃ አልተገኘም" }); }
+  }
   if (req.method === "GET" && (urlPath === "/privacy-policy" || urlPath === "/terms" || urlPath === "/data-deletion")) {
     const pages = {
       "/privacy-policy": ["Gurage POS — Privacy Policy", "Gurage POS is a shop sales, stock, credit and report app. We only process shop data the owner enters: sales, products, expenses, credit and reports. Customer phone numbers and addresses are never given to the marketing agent. When the owner connects Facebook or Instagram, we use that access only to manage the owner's Page/account and prepare posts; nothing is posted without the owner's approval. Access tokens are stored encrypted on the server and are never sold or shared. To delete data, disconnect the account in the app or follow https://osama61900440-source.github.io/gurage-/ . Contact: https://t.me/GuragePOS_Official"],
