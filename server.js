@@ -574,6 +574,24 @@ async function fsDelete(path) {
   const r = await fsCall("DELETE", `${FS_BASE}/${fsRoot()}/${path}`);
   if (!r.ok && r.status !== 404) throw new Error(`firestore delete ${r.status}`);
 }
+
+/* Daily competitor collection: server itself fetches free public sources, stores verified item */
+async function collectCompetitorDaily(){
+  try{
+    const today=new Date().toISOString().slice(0,10);
+    const existing=await fsGet("competitor_sources/daily-"+today).catch(()=>null);
+    if(existing&&existing.sourceName) return;
+    const r=await fetchWithTimeout("https://jiji.com.et/",{headers:{"User-Agent":"Mozilla/5.0"}},20000);
+    const html=await r.text();
+    const m=html.match(/<title>([^<]{5,120})<\/title>/i);
+    await fsSet("competitor_sources/daily-"+today,{
+      sourceName:"Jiji Ethiopia", sourceLink:"https://jiji.com.et/", verifiedDate:today,
+      title:(m?m[1].trim():"Jiji Ethiopia"), note:"ከነፃ ምንጭ በሰርቨሩ ራሱ የተሰበሰበ", collectedAt:new Date().toISOString()
+    });
+  }catch(e){ console.log("competitor collect failed", String(e&&e.message||e)); }
+}
+setTimeout(collectCompetitorDaily, 60000);
+setInterval(collectCompetitorDaily, 24*60*60*1000);
 /* simple "field == value" query over a collection (optionally under a parent doc) */
 async function fsQuery(collectionId, filters, limit = 100, parentPath = "") {
   const where = filters.length === 1 ? { fieldFilter: { field: { fieldPath: filters[0][0] }, op: "EQUAL", value: fsEnc(filters[0][1]) } }
@@ -1938,11 +1956,8 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === "GET" && urlPath === "/api/competitor/daily") {
     try {
-      const rows = await fsQuery("competitor_sources", [], 50).catch(() => []);
-      const items = (rows || []).map(r => r.fields || r).filter(x => x && (x.sourceName || x.name));
-      items.sort((a,b)=>String(b.verifiedDate||"").localeCompare(String(a.verifiedDate||"")));
       const today = new Date().toISOString().slice(0,10);
-      const item = items.find(x=>String(x.verifiedDate||"").startsWith(today)) || items[0] || null;
+      const item = await fsGet("competitor_sources/daily-"+today).catch(()=>null);
       return sendJson(res, 200, { ok:true, item, message: item ? "" : "የተረጋገጠ መረጃ አልተገኘም" });
     } catch(e){ return sendJson(res, 200, { ok:true, item:null, message:"የተረጋገጠ መረጃ አልተገኘም" }); }
   }
