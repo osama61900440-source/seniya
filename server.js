@@ -580,14 +580,29 @@ async function collectCompetitorDaily(){
   try{
     const today=new Date().toISOString().slice(0,10);
     const existing=await fsGet("competitor_sources/daily-"+today).catch(()=>null);
-    if(existing&&existing.sourceName) return;
-    const r=await fetchWithTimeout("https://jiji.com.et/",{headers:{"User-Agent":"Mozilla/5.0"}},20000);
-    const html=await r.text();
-    const m=html.match(/<title>([^<]{5,120})<\/title>/i);
-    await fsSet("competitor_sources/daily-"+today,{
-      sourceName:"Jiji Ethiopia", sourceLink:"https://jiji.com.et/", verifiedDate:today,
-      title:(m?m[1].trim():"Jiji Ethiopia"), note:"ከነፃ ምንጭ በሰርቨሩ ራሱ የተሰበሰበ", collectedAt:new Date().toISOString()
-    });
+    if(existing&&existing.sourceName&&!/just a moment|attention required|cloudflare/i.test(String(existing.title||""))) return;
+    const sources=[
+      {name:"DubeLink",link:"https://dubelink.icreate.et/"},
+      {name:"Gebeya Stock",link:"https://gebeyastock.ethiotechsolutions.com/"},
+      {name:"Jiji Ethiopia",link:"https://jiji.com.et/"}
+    ];
+    const start=Number(today.slice(8,10))%sources.length;
+    for(let i=0;i<sources.length;i++){
+      const src=sources[(start+i)%sources.length];
+      try{
+        const r=await fetchWithTimeout(src.link,{headers:{"User-Agent":"Mozilla/5.0"}},20000);
+        if(!r.ok) continue;
+        const html=await r.text();
+        const m=html.match(/<title>([^<]{5,160})<\/title>/i);
+        const title=m?m[1].trim():"";
+        if(!title||/just a moment|attention required|cloudflare/i.test(title)) continue;
+        await fsSet("competitor_sources/daily-"+today,{
+          sourceName:src.name, sourceLink:src.link, verifiedDate:today,
+          title, note:"ከነፃ ምንጭ በሰርቨሩ ራሱ የተሰበሰበ", collectedAt:new Date().toISOString()
+        });
+        return;
+      }catch(e){ /* try next free source */ }
+    }
   }catch(e){ console.log("competitor collect failed", String(e&&e.message||e)); }
 }
 setTimeout(collectCompetitorDaily, 60000);
