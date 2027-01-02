@@ -575,38 +575,58 @@ async function fsDelete(path) {
   if (!r.ok && r.status !== 404) throw new Error(`firestore delete ${r.status}`);
 }
 
-/* Daily competitor collection: server itself fetches free public sources, stores verified item */
+/* Daily competitor collection: server itself fetches free public sources,
+   keeps one verified item per shop-sector group, with a short Amharic
+   explanation of the item (never just a link). */
+const SECTOR_GROUPS=[
+  ["household",/kitchen|cooking|pottery|ceramic|ጀበና|ሲኒ|ድስት|ሸክላ|ሰፌድ|የቤት ዕቃ|ማጠቢያ|washing|guard|plate|cup|bowl|ምግብ/i],
+  ["furniture",/furniture|sofa|chair|table|bed|wardrobe|ፈርኒቸር|ሶፋ|ወንበር|አልጋ|ጠረጴዛ/i],
+  ["clothing",/clothing|shoe|sneaker|fashion|dress|ጫማ|ልብስ|ሸሚዝ|ሱሪ/i],
+  ["electronics",/laptop|phone|computer|asus|rog|headphone|tv|ስልክ|ላፕቶፕ|ኮምፒውተር/i],
+  ["beauty",/beauty|cosmetic|perfume|ሽቶ|መዋቢያ/i],
+  ["construction",/cement|construction|ሲሚንቶ|ብረት|ግንባታ/i]
+];
+function sectorGroupOf(text){
+  for(const [g,re] of SECTOR_GROUPS) if(re.test(String(text||""))) return g;
+  return "general";
+}
+async function competitorSummary(item){
+  const fallback=`${item.title} በ${item.sourceName} ላይ${item.price?" በ"+item.price:""} ተለጥፏል። የሱቅዎን ዋጋ ለማወዳደርና ደንበኞች ምን እንደሚፈልጉ ለማየት ይጠቅማል።`;
+  try{
+    const out=await geminiJson(`በአማርኛ 2-3 አጭር ዓረፍተ ነገር ጻፍ። ስለዚህ የገበያ መረጃ ለሱቅ ባለቤት አብራራ፦ ዕቃው ምንድን ነው፣ ዋጋው ስንት ነው፣ ለሱቁ ምን ይጠቅማል። ያልተሰጠ መረጃ አትፍጠር። JSON ብቻ መልስ፦ {"summary":"..."}\nርዕስ፦ ${item.title}\nምንጭ፦ ${item.sourceName}\nዋጋ፦ ${item.price||"አልተገለጸም"}`);
+    const s=String(out&&out.summary||"").trim();
+    return s.length>=20?s.slice(0,400):fallback;
+  }catch(e){ return fallback; }
+}
 async function collectCompetitorDaily(){
   try{
     const today=new Date().toISOString().slice(0,10);
     const existing=await fsGet("competitor_sources/daily-"+today).catch(()=>null);
     const badTitle=(t)=>!t||/just a moment|attention required|cloudflare|dubelink|gebeya stock|credit book|inventory app|sales app/i.test(String(t));
-    const appSource=(n)=>/dubelink|gebeya/i.test(String(n||""));
-    if(existing&&existing.sourceName&&!appSource(existing.sourceName)&&!badTitle(existing.title)) return;
+    if(existing&&existing.items&&existing.items.household&&!badTitle(existing.items.household.title)) return;
     /* shop-sector marketplace listings only — never sales-app news */
     const sources=[
-      {name:"ምርጥ ዕቃ (Telegram)",link:"https://t.me/s/MerttEka",telegram:"MerttEka"},
-      {name:"አንደኛ Furniture (Telegram)",link:"https://t.me/s/andegnafurniture",telegram:"andegnafurniture"},
+      {name:"ምርጥ ዕቃ (Telegram)",link:"https://t.me/s/MerttEka",telegram:"MerttEka",group:"household"},
+      {name:"አንደኛ Furniture (Telegram)",link:"https://t.me/s/andegnafurniture",telegram:"andegnafurniture",group:"furniture"},
       {name:"Ashewa",link:"https://ashewa.com/"},
       {name:"HahuMart",link:"https://hahumart.com/"},
       {name:"CE market",link:"https://cemarket.site/pages/products.html"},
-      {name:"Jiji Ethiopia",link:"https://jiji.com.et/kitchen-and-dining"},
-      {name:"Jiji Ethiopia",link:"https://jiji.com.et/home-furniture-and-appliances"},
-      {name:"Jiji Ethiopia",link:"https://jiji.com.et/clothing-and-shoes"},
+      {name:"Jiji Ethiopia",link:"https://jiji.com.et/kitchen-and-dining",group:"household"},
+      {name:"Jiji Ethiopia",link:"https://jiji.com.et/home-furniture-and-appliances",group:"furniture"},
+      {name:"Jiji Ethiopia",link:"https://jiji.com.et/clothing-and-shoes",group:"clothing"},
       {name:"Engocha",link:"https://engocha.com/"}
     ];
-    const startAt=Number(today.slice(8,10))%sources.length;
-    for(let i=0;i<sources.length;i++){
-      const src=sources[(startAt+i)%sources.length];
+    const found={};
+    for(const src of sources){
       try{
         const r=await fetchWithTimeout(src.link,{headers:{"User-Agent":"Mozilla/5.0 (Linux; Android 13)"}},20000);
         if(!r.ok) continue;
         const html=await r.text();
         if(/just a moment|attention required|cloudflare/i.test(html.slice(0,4000))) continue;
-        /* first listing-like title with a birr price nearby */
+        let title="", price="", link=src.link;
         if(src.telegram){
           const blocks=[...html.matchAll(/data-post="([^"]+)"[\s\S]*?tgme_widget_message_text[^>]*>([\s\S]*?)<\/div>/g)];
-          for(let b=blocks.length-1;b>=0;b--){
+          for(let b=blocks.length-1;b>=0&&!title;b--){
             const text=blocks[b][2].replace(/<br\s*\/?>/gi,"\n").replace(/<[^>]+>/g," ").replace(/&nbsp;/g," ").replace(/&#33;/g,"!");
             let priceM=null;
             for(const pm of text.matchAll(/([0-9][0-9,]{2,})\s*(?:ETB|birr|ብር)/gi)){
@@ -615,51 +635,48 @@ async function collectCompetitorDaily(){
               priceM=pm; break;
             }
             if(!priceM) continue;
-            let title=text.split("\n").map(x=>x.replace(/\s+/g," ").trim()).find(x=>x.length>=8)||"";
-            title=title.replace(/^[\u{1F300}-\u{1FAFF}\u2600-\u27BF\s]+/u,"").replace(/0[0-9]{8,}/g,"").trim().slice(0,120);
-            if(badTitle(title)||/playstore|መተግበሪያ|download/i.test(text)) continue;
-            await fsSet("competitor_sources/daily-"+today,{
-              sourceName:src.name, sourceLink:"https://t.me/"+blocks[b][1], verifiedDate:today,
-              title, price:priceM[1].replace(/,/g,"")+" ብር",
-              note:"ከቴሌግራም የገበያ ቻናል በሰርቨሩ ራሱ የተሰበሰበ", collectedAt:new Date().toISOString()
-            });
-            return;
+            let t=text.split("\n").map(x=>x.replace(/\s+/g," ").trim()).find(x=>x.length>=8)||"";
+            t=t.replace(/^[\u{1F300}-\u{1FAFF}\u2600-\u27BF\s]+/u,"").replace(/0[0-9]{8,}/g,"").trim().slice(0,120);
+            if(badTitle(t)||/playstore|መተግበሪያ|download/i.test(text)) continue;
+            title=t; price=priceM[1].replace(/,/g,"")+" ብር"; link="https://t.me/"+blocks[b][1];
           }
-          continue;
-        }
-        const clean=html.replace(/<script[\s\S]*?<\/script>/gi," ").replace(/<style[\s\S]*?<\/style>/gi," ");
-        let priceM=clean.match(/([0-9][0-9,]{2,})\s*(?:ETB|birr|ብር)/i);
-        let title="";
-        /* product-link anchors (HahuMart /products/..., Jiji listing .html) */
-        const anchors=[...clean.matchAll(/<a[^>]+href="([^"]*(?:\/products\/[a-z0-9-]+|[a-z0-9-]{8,}\.html)[^"]*)"[^>]*>([\s\S]{0,300}?)<\/a>/gi)];
-        const cands=[];
-        for(const a of anchors){
-          const text=a[2].replace(/<[^>]+>/g," ").replace(/\s+/g," ").trim();
-          if(text.length>=8&&text.length<=120&&text.includes(" ")&&!/home|login|cart|wishlist|category|all products|browse|sign|register|view all|download/i.test(text)) cands.push(text);
-        }
-        title=cands.find(t=>t.length>=12)||cands[0]||"";
-        /* Ashewa style: "Headphones From 950 ETB" */
-        if(!title){
-          const textOnly=clean.replace(/<[^>]+>/g," ").replace(/\s+/g," ");
-          for(const m of textOnly.matchAll(/([A-Z][A-Za-z][A-Za-z &]{2,40}?)\s+From\s+([0-9][0-9,]*)\s*ETB/g)){
-            if(Number(m[2].replace(/,/g,""))<100) continue;
-            const words=m[1].trim().split(" ").filter(w=>!/ashewa|website|visit|builder|nehabi|asbeza/i.test(w));
-            if(words.length){ title=words.slice(-3).join(" "); priceM=[m[0],m[2]]; break; }
+        }else{
+          const clean=html.replace(/<script[\s\S]*?<\/script>/gi," ").replace(/<style[\s\S]*?<\/style>/gi," ");
+          let priceM=clean.match(/([0-9][0-9,]{2,})\s*(?:ETB|birr|ብር)/i);
+          const anchors=[...clean.matchAll(/<a[^>]+href="([^"]*(?:\/products\/[a-z0-9-]+|[a-z0-9-]{8,}\.html)[^"]*)"[^>]*>([\s\S]{0,300}?)<\/a>/gi)];
+          const cands=[];
+          for(const a of anchors){
+            const text=a[2].replace(/<[^>]+>/g," ").replace(/\s+/g," ").trim();
+            if(text.length>=8&&text.length<=120&&text.includes(" ")&&!/home|login|cart|wishlist|category|all products|browse|sign|register|view all|download/i.test(text)) cands.push(text);
           }
+          title=cands.find(t=>t.length>=12)||cands[0]||"";
+          if(!title){
+            const textOnly=clean.replace(/<[^>]+>/g," ").replace(/\s+/g," ");
+            for(const m of textOnly.matchAll(/([A-Z][A-Za-z][A-Za-z &]{2,40}?)\s+From\s+([0-9][0-9,]*)\s*ETB/g)){
+              if(Number(m[2].replace(/,/g,""))<100) continue;
+              const words=m[1].trim().split(" ").filter(w=>!/ashewa|website|visit|builder|nehabi|asbeza/i.test(w));
+              if(words.length){ title=words.slice(-3).join(" "); priceM=[m[0],m[2]]; break; }
+            }
+          }
+          if(priceM) price=priceM[1].replace(/,/g,"")+" ብር";
         }
         if(badTitle(title)) continue;
-        const item={sourceName:src.name, sourceLink:src.link, verifiedDate:today,
-          title, note:"ከነፃ የገበያ ምንጭ በሰርቨሩ ራሱ የተሰበሰበ", collectedAt:new Date().toISOString()};
-        if(priceM) item.price=priceM[1].replace(/,/g,"")+" ብር";
-        await fsSet("competitor_sources/daily-"+today,item);
-        return;
+        const group=src.group||sectorGroupOf(title);
+        if(found[group]) continue;
+        const item={sourceName:src.name,sourceLink:link,verifiedDate:today,title,sectorGroup:group,collectedAt:new Date().toISOString()};
+        if(price) item.price=price;
+        item.summary=await competitorSummary(item);
+        item.note=item.summary;
+        found[group]=item;
       }catch(e){ /* try next free source */ }
     }
-    /* nothing verified today: remove any app/bot item so the page shows
-       «የተረጋገጠ መረጃ አልተገኘም» instead of app news */
-    if(existing&&(appSource(existing.sourceName)||badTitle(existing.title))){
-      await fsDelete("competitor_sources/daily-"+today).catch(()=>{});
+    const order=["household","furniture","clothing","beauty","construction","electronics","general"];
+    const def=order.map(g=>found[g]).find(Boolean);
+    if(!def){
+      if(existing&&(badTitle(existing.title))) await fsDelete("competitor_sources/daily-"+today).catch(()=>{});
+      return;
     }
+    await fsSet("competitor_sources/daily-"+today,{...def,items:found});
   }catch(e){ console.log("competitor collect failed", String(e&&e.message||e)); }
 }
 setTimeout(collectCompetitorDaily, 60000);
@@ -2083,8 +2100,15 @@ const server = http.createServer(async (req, res) => {
   if (req.method === "GET" && urlPath === "/api/competitor/daily") {
     try {
       const today = new Date().toISOString().slice(0,10);
-      const item = await fsGet("competitor_sources/daily-"+today).catch(()=>null);
-      return sendJson(res, 200, { ok:true, item, message: item ? "" : "የተረጋገጠ መረጃ አልተገኘም" });
+      const doc = await fsGet("competitor_sources/daily-"+today).catch(()=>null);
+      let item = doc;
+      const sector = new URL(req.url, "http://x").searchParams.get("sector") || "";
+      if (doc && doc.items && sector) {
+        const g = sectorGroupOf(sector);
+        item = doc.items[g] || null;
+      }
+      if (item && item.items) { const { items, ...rest } = item; item = rest; }
+      return sendJson(res, 200, { ok:true, item, message: item ? "" : "ዛሬ ለዘርፍዎ የተረጋገጠ መረጃ አልተገኘም" });
     } catch(e){ return sendJson(res, 200, { ok:true, item:null, message:"የተረጋገጠ መረጃ አልተገኘም" }); }
   }
   if (req.method === "GET" && (urlPath === "/privacy-policy" || urlPath === "/terms" || urlPath === "/data-deletion")) {
