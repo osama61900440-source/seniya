@@ -590,12 +590,12 @@ function sectorGroupOf(text){
   for(const [g,re] of SECTOR_GROUPS) if(re.test(String(text||""))) return g;
   return "general";
 }
-async function competitorSummary(item){
-  const fallback=`${item.title} በ${item.sourceName} ላይ${item.price?" በ"+item.price:""} ተለጥፏል። የሱቅዎን ዋጋ ለማወዳደርና ደንበኞች ምን እንደሚፈልጉ ለማየት ይጠቅማል።`;
+async function competitorSummary(item, sourceText){
+  const fallback=`${item.title} በ${item.sourceName} ላይ${item.price?" በ"+item.price+" ብር":""} ተለጥፏል። የሱቅዎን ዋጋ ለማወዳደርና ደንበኞች ምን እንደሚፈልጉ ለማየት ይጠቅማል።`;
   try{
-    const out=await geminiJson(`በአማርኛ 2-3 አጭር ዓረፍተ ነገር ጻፍ። ስለዚህ የገበያ መረጃ ለሱቅ ባለቤት አብራራ፦ ዕቃው ምንድን ነው፣ ዋጋው ስንት ነው፣ ለሱቁ ምን ይጠቅማል። ያልተሰጠ መረጃ አትፍጠር። JSON ብቻ መልስ፦ {"summary":"..."}\nርዕስ፦ ${item.title}\nምንጭ፦ ${item.sourceName}\nዋጋ፦ ${item.price||"አልተገለጸም"}`);
+    const out=await geminiJson(`በአማርኛ 4-5 ዓረፍተ ነገር ሙሉ ማብራሪያ ጻፍ ለሱቅ ባለቤት፦ መጀመሪያ ዕቃው ምንድን እንደሆነና ምን እንደሚሠራ አብራራ፣ ማን እንደሚገዛው፣ ዋጋው ስንት እንደሆነ፣ ለሱቁ ለምን እንደሚጠቅም። ከተሰጠው የምንጭ ጽሑፍ ብቻ ውሰድ፣ ያልተሰጠ መረጃ አትፍጠር፣ ስልክ ቁጥር አታካትት። JSON ብቻ መልስ፦ {"summary":"..."}\nርዕስ፦ ${item.title}\nምንጭ፦ ${item.sourceName}\nዋጋ፦ ${item.price?item.price+" ብር":"አልተገለጸም"}\nየምንጭ ጽሑፍ፦ ${String(sourceText||"").slice(0,1200)}`);
     const s=String(out&&out.summary||"").trim();
-    return s.length>=20?s.slice(0,400):fallback;
+    return s.length>=60?s.slice(0,700):fallback;
   }catch(e){ return fallback; }
 }
 async function collectCompetitorDaily(){
@@ -603,7 +603,7 @@ async function collectCompetitorDaily(){
     const today=new Date().toISOString().slice(0,10);
     const existing=await fsGet("competitor_sources/daily-"+today).catch(()=>null);
     const badTitle=(t)=>!t||/just a moment|attention required|cloudflare|dubelink|gebeya stock|credit book|inventory app|sales app/i.test(String(t));
-    if(existing&&existing.items&&existing.items.household&&!badTitle(existing.items.household.title)) return;
+    if(existing&&existing.items&&existing.items.household&&!badTitle(existing.items.household.title)&&String(existing.items.household.summary||"").length>=200) return;
     /* shop-sector marketplace listings only — never sales-app news */
     const sources=[
       {name:"ምርጥ ዕቃ (Telegram)",link:"https://t.me/s/MerttEka",telegram:"MerttEka",group:"household"},
@@ -623,7 +623,7 @@ async function collectCompetitorDaily(){
         if(!r.ok) continue;
         const html=await r.text();
         if(/just a moment|attention required|cloudflare/i.test(html.slice(0,4000))) continue;
-        let title="", price="", link=src.link;
+        let title="", price="", link=src.link, sourceText="";
         if(src.telegram){
           const blocks=[...html.matchAll(/data-post="([^"]+)"[\s\S]*?tgme_widget_message_text[^>]*>([\s\S]*?)<\/div>/g)];
           for(let b=blocks.length-1;b>=0&&!title;b--){
@@ -638,7 +638,7 @@ async function collectCompetitorDaily(){
             let t=text.split("\n").map(x=>x.replace(/\s+/g," ").trim()).find(x=>x.length>=8)||"";
             t=t.replace(/^[\u{1F300}-\u{1FAFF}\u2600-\u27BF\s]+/u,"").replace(/0[0-9]{8,}/g,"").trim().slice(0,120);
             if(badTitle(t)||/playstore|መተግበሪያ|download/i.test(text)) continue;
-            title=t; price=priceM[1].replace(/,/g,"")+" ብር"; link="https://t.me/"+blocks[b][1];
+            title=t; price=priceM[1].replace(/,/g,""); sourceText=text; link="https://t.me/"+blocks[b][1];
           }
         }else{
           const clean=html.replace(/<script[\s\S]*?<\/script>/gi," ").replace(/<style[\s\S]*?<\/style>/gi," ");
@@ -658,14 +658,14 @@ async function collectCompetitorDaily(){
               if(words.length){ title=words.slice(-3).join(" "); priceM=[m[0],m[2]]; break; }
             }
           }
-          if(priceM) price=priceM[1].replace(/,/g,"")+" ብር";
+          if(priceM) price=priceM[1].replace(/,/g,"");
         }
         if(badTitle(title)) continue;
         const group=src.group||sectorGroupOf(title);
         if(found[group]) continue;
         const item={sourceName:src.name,sourceLink:link,verifiedDate:today,title,sectorGroup:group,collectedAt:new Date().toISOString()};
         if(price) item.price=price;
-        item.summary=await competitorSummary(item);
+        item.summary=await competitorSummary(item, sourceText);
         item.note=item.summary;
         found[group]=item;
       }catch(e){ /* try next free source */ }
