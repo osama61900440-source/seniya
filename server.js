@@ -603,7 +603,7 @@ async function collectCompetitorDaily(){
     const today=new Date().toISOString().slice(0,10);
     const existing=await fsGet("competitor_sources/daily-"+today).catch(()=>null);
     const badTitle=(t)=>!t||/just a moment|attention required|cloudflare|dubelink|gebeya stock|credit book|inventory app|sales app/i.test(String(t));
-    if(existing&&existing.items&&existing.items.household&&!badTitle(existing.items.household.title)&&String(existing.items.household.summary||"").length>=200) return;
+    if(existing&&existing.items&&existing.items.household&&!badTitle(existing.items.household.title)&&String(existing.items.household.summary||"").length>=200&&existing.adExample) return;
     /* shop-sector marketplace listings only — never sales-app news */
     const sources=[
       {name:"ምርጥ ዕቃ (Telegram)",link:"https://t.me/s/MerttEka",telegram:"MerttEka",group:"household"},
@@ -616,7 +616,7 @@ async function collectCompetitorDaily(){
       {name:"Jiji Ethiopia",link:"https://jiji.com.et/clothing-and-shoes",group:"clothing"},
       {name:"Engocha",link:"https://engocha.com/"}
     ];
-    const found={};
+    const found={}; let adText="", adSrc=null;
     for(const src of sources){
       try{
         const r=await fetchWithTimeout(src.link,{headers:{"User-Agent":"Mozilla/5.0 (Linux; Android 13)"}},20000);
@@ -638,7 +638,7 @@ async function collectCompetitorDaily(){
             let t=text.split("\n").map(x=>x.replace(/\s+/g," ").trim()).find(x=>x.length>=8)||"";
             t=t.replace(/^[\u{1F300}-\u{1FAFF}\u2600-\u27BF\s]+/u,"").replace(/0[0-9]{8,}/g,"").trim().slice(0,120);
             if(badTitle(t)||/playstore|መተግበሪያ|download/i.test(text)) continue;
-            title=t; price=priceM[1].replace(/,/g,""); sourceText=text; link="https://t.me/"+blocks[b][1];
+            title=t; price=priceM[1].replace(/,/g,""); sourceText=text; if(!adText){ adText=text; adSrc={name:src.name,link:"https://t.me/"+blocks[b][1],title:t}; } link="https://t.me/"+blocks[b][1];
           }
         }else{
           const clean=html.replace(/<script[\s\S]*?<\/script>/gi," ").replace(/<style[\s\S]*?<\/style>/gi," ");
@@ -676,7 +676,17 @@ async function collectCompetitorDaily(){
       if(existing&&(badTitle(existing.title))) await fsDelete("competitor_sources/daily-"+today).catch(()=>{});
       return;
     }
-    await fsSet("competitor_sources/daily-"+today,{...def,items:found});
+    let adExample=null;
+    if(adText&&adSrc){
+      let style="የዕቃውን ጥቅም በዝርዝር ገልጾ ዋጋውን አሳይቶ ወደ መግዛት የሚጠራ ማስታወቂያ ነው።";
+      try{
+        const out=await geminiJson(`ይህ የሌላ ሱቅ የማስታወቂያ ልጥፍ ነው። በአማርኛ 3-4 ዓረፍተ ነገር የአሰራሩን መንገድ አብራራ፦ እንዴት ጀምሯል (መክፈቻ)፣ ጥቅሙን እንዴት ገልጿል፣ ዋጋና አቅርቦት እንዴት አሳይቷል፣ ደንበኛውን እንዴት ጠርቷል። ስልክ ቁጥር አታካትት። JSON ብቻ፦ {"style":"..."}\nልጥፉ፦ ${adText.slice(0,1200)}`);
+        if(out&&String(out.style||"").trim().length>=40) style=String(out.style).trim().slice(0,600);
+      }catch(e){}
+      adExample={title:adSrc.title,sourceName:adSrc.name,sourceLink:adSrc.link,verifiedDate:today,style,
+        question:"አንተም እንደዚህ ለማስታወቂያ መጠቀም ትፈልጋለክ?"};
+    }
+    await fsSet("competitor_sources/daily-"+today,{...def,items:found,adExample});
   }catch(e){ console.log("competitor collect failed", String(e&&e.message||e)); }
 }
 setTimeout(collectCompetitorDaily, 60000);
@@ -1620,6 +1630,7 @@ const COMPETITOR_KNOWLEDGE = `### የተቀናቃኝ መረጃ ሥልጠና — 
 - ፈላጊ ስንት ሰው እንደሆነ ከዳታ ብቻ ንገር (ኮሜንቶች፣ የራስህ ሱቅ ፍለጋ/ሽያጭ)፤ ዳታ ከሌለ ቁጥር አትፍጠር፣ «ፈላጊው ስንት እንደሆነ የተረጋገጠ መረጃ የለም» በል።
 - ከየት እንደሚገኝ/እንደሚረከብ ከመረጃው ምንጭና ሊንክ ብቻ ንገር፤ ካልታወቀ «አልታወቀም» በል፣ አቅራቢ አትፍጠር።
 - በመጨረሻ አንድ ግልጽ ምክር ስጥ፦ ጨምር፣ ቀንስ፣ ዋጋ ቀይር፣ ወይም ዕቃውን አስገባ።
+14. በየቀኑ ሁለት ነገር ይመጣል፦ አንደኛ የተቀናቃኝ መረጃ፣ ሁለተኛ የሌላ ሱቅ የማስታወቂያ ምሳሌና አሰራሩ። የማስታወቂያ ምሳሌውን ስታቀርብ ጠይቅ፦ «አንተም እንደዚህ ለማስታወቂያ መጠቀም ትፈልጋለክ?» ባለቤቱ አዎ ካለ ለየትኛው ሶሻል ሚዲያ እንደሆነ ጠይቀህ፣ በዚያ መንገድ ለሱቁ ራሱ ዕቃ ረቂቅ ማስታወቂያ አዘጋጅ — የሌላውን ጽሑፍና ፎቶ አትቅዳ፣ መንገዱን ብቻ ውሰድ። ረቂቁ ባለቤቱ እስኪያጸድቅ አይለጠፍም።
 `;
 const FAITH_GENDER_RULE = `
 ### የእምነት ስምና የፆታ አነጋገር ሕግ
@@ -2113,8 +2124,9 @@ const server = http.createServer(async (req, res) => {
         const g = sectorGroupOf(sector);
         item = doc.items[g] || null;
       }
-      if (item && item.items) { const { items, ...rest } = item; item = rest; }
-      return sendJson(res, 200, { ok:true, item, message: item ? "" : "ዛሬ ለዘርፍዎ የተረጋገጠ መረጃ አልተገኘም" });
+      const adExample = doc ? (doc.adExample || null) : null;
+      if (item && item.items) { const { items, adExample: _ae, ...rest } = item; item = rest; }
+      return sendJson(res, 200, { ok:true, item, adExample, message: item ? "" : "ዛሬ ለዘርፍዎ የተረጋገጠ መረጃ አልተገኘም" });
     } catch(e){ return sendJson(res, 200, { ok:true, item:null, message:"የተረጋገጠ መረጃ አልተገኘም" }); }
   }
   if (req.method === "GET" && (urlPath === "/privacy-policy" || urlPath === "/terms" || urlPath === "/data-deletion")) {
