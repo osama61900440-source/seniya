@@ -585,6 +585,9 @@ async function collectCompetitorDaily(){
     if(existing&&existing.sourceName&&!appSource(existing.sourceName)&&!badTitle(existing.title)) return;
     /* shop-sector marketplace listings only — never sales-app news */
     const sources=[
+      {name:"Ashewa",link:"https://ashewa.com/"},
+      {name:"HahuMart",link:"https://hahumart.com/"},
+      {name:"CE market",link:"https://cemarket.site/pages/products.html"},
       {name:"Jiji Ethiopia",link:"https://jiji.com.et/kitchen-and-dining"},
       {name:"Jiji Ethiopia",link:"https://jiji.com.et/home-furniture-and-appliances"},
       {name:"Jiji Ethiopia",link:"https://jiji.com.et/clothing-and-shoes"},
@@ -600,10 +603,25 @@ async function collectCompetitorDaily(){
         if(/just a moment|attention required|cloudflare/i.test(html.slice(0,4000))) continue;
         /* first listing-like title with a birr price nearby */
         const clean=html.replace(/<script[\s\S]*?<\/script>/gi," ").replace(/<style[\s\S]*?<\/style>/gi," ");
-        const priceM=clean.match(/([0-9][0-9,]{2,})\s*(?:ETB|birr|ብር)/i);
-        const titleM=clean.match(/<a[^>]+href="[^"]*\/[a-z0-9-]{8,}\.html[^"]*"[^>]*>([^<]{8,120})<\/a>/i)
-          || clean.match(/<title>([^<]{8,160})<\/title>/i);
-        const title=titleM?titleM[1].replace(/\s+/g," ").trim():"";
+        let priceM=clean.match(/([0-9][0-9,]{2,})\s*(?:ETB|birr|ብር)/i);
+        let title="";
+        /* product-link anchors (HahuMart /products/..., Jiji listing .html) */
+        const anchors=[...clean.matchAll(/<a[^>]+href="([^"]*(?:\/products\/[a-z0-9-]+|[a-z0-9-]{8,}\.html)[^"]*)"[^>]*>([\s\S]{0,300}?)<\/a>/gi)];
+        const cands=[];
+        for(const a of anchors){
+          const text=a[2].replace(/<[^>]+>/g," ").replace(/\s+/g," ").trim();
+          if(text.length>=8&&text.length<=120&&text.includes(" ")&&!/home|login|cart|wishlist|category|all products|browse|sign|register|view all|download/i.test(text)) cands.push(text);
+        }
+        title=cands.find(t=>t.length>=12)||cands[0]||"";
+        /* Ashewa style: "Headphones From 950 ETB" */
+        if(!title){
+          const textOnly=clean.replace(/<[^>]+>/g," ").replace(/\s+/g," ");
+          for(const m of textOnly.matchAll(/([A-Z][A-Za-z][A-Za-z &]{2,40}?)\s+From\s+([0-9][0-9,]*)\s*ETB/g)){
+            if(Number(m[2].replace(/,/g,""))<100) continue;
+            const words=m[1].trim().split(" ").filter(w=>!/ashewa|website|visit|builder|nehabi|asbeza/i.test(w));
+            if(words.length){ title=words.slice(-3).join(" "); priceM=[m[0],m[2]]; break; }
+          }
+        }
         if(badTitle(title)) continue;
         const item={sourceName:src.name, sourceLink:src.link, verifiedDate:today,
           title, note:"ከነፃ የገበያ ምንጭ በሰርቨሩ ራሱ የተሰበሰበ", collectedAt:new Date().toISOString()};
