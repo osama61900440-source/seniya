@@ -585,6 +585,8 @@ async function collectCompetitorDaily(){
     if(existing&&existing.sourceName&&!appSource(existing.sourceName)&&!badTitle(existing.title)) return;
     /* shop-sector marketplace listings only — never sales-app news */
     const sources=[
+      {name:"ምርጥ ዕቃ (Telegram)",link:"https://t.me/s/MerttEka",telegram:"MerttEka"},
+      {name:"አንደኛ Furniture (Telegram)",link:"https://t.me/s/andegnafurniture",telegram:"andegnafurniture"},
       {name:"Ashewa",link:"https://ashewa.com/"},
       {name:"HahuMart",link:"https://hahumart.com/"},
       {name:"CE market",link:"https://cemarket.site/pages/products.html"},
@@ -602,6 +604,29 @@ async function collectCompetitorDaily(){
         const html=await r.text();
         if(/just a moment|attention required|cloudflare/i.test(html.slice(0,4000))) continue;
         /* first listing-like title with a birr price nearby */
+        if(src.telegram){
+          const blocks=[...html.matchAll(/data-post="([^"]+)"[\s\S]*?tgme_widget_message_text[^>]*>([\s\S]*?)<\/div>/g)];
+          for(let b=blocks.length-1;b>=0;b--){
+            const text=blocks[b][2].replace(/<br\s*\/?>/gi,"\n").replace(/<[^>]+>/g," ").replace(/&nbsp;/g," ").replace(/&#33;/g,"!");
+            let priceM=null;
+            for(const pm of text.matchAll(/([0-9][0-9,]{2,})\s*(?:ETB|birr|ብር)/gi)){
+              const before=text.slice(Math.max(0,pm.index-40),pm.index);
+              if(/ደሊቨሪ|delivery/i.test(before)) continue;
+              priceM=pm; break;
+            }
+            if(!priceM) continue;
+            let title=text.split("\n").map(x=>x.replace(/\s+/g," ").trim()).find(x=>x.length>=8)||"";
+            title=title.replace(/^[\u{1F300}-\u{1FAFF}\u2600-\u27BF\s]+/u,"").replace(/0[0-9]{8,}/g,"").trim().slice(0,120);
+            if(badTitle(title)||/playstore|መተግበሪያ|download/i.test(text)) continue;
+            await fsSet("competitor_sources/daily-"+today,{
+              sourceName:src.name, sourceLink:"https://t.me/"+blocks[b][1], verifiedDate:today,
+              title, price:priceM[1].replace(/,/g,"")+" ብር",
+              note:"ከቴሌግራም የገበያ ቻናል በሰርቨሩ ራሱ የተሰበሰበ", collectedAt:new Date().toISOString()
+            });
+            return;
+          }
+          continue;
+        }
         const clean=html.replace(/<script[\s\S]*?<\/script>/gi," ").replace(/<style[\s\S]*?<\/style>/gi," ");
         let priceM=clean.match(/([0-9][0-9,]{2,})\s*(?:ETB|birr|ብር)/i);
         let title="";
@@ -1570,6 +1595,7 @@ const COMPETITOR_KNOWLEDGE = `### የተቀናቃኝ መረጃ ሥልጠና — 
 8. መረጃው ስለ ባለቤቱ ሱቅ ዘርፍ መሆን አለበት፦ ስለ ዕቃ፣ ዋጋና ሻጮች። ስለ ሽያጭ አፕ ወይም መተግበሪያ ተቀናቃኝ አታሳይ — የሌላ አፕ ዜና የባለቤቱ ሱቅ ተቀናቃኝ አይደለም። የዛሬ መረጃ ስለ አፕ ከሆነ እንደ ሱቅ ተቀናቃኝ አትቅርብ፤ «ዛሬ ለዘርፍዎ የተረጋገጠ መረጃ አልተገኘም» በል።
 9. ባለቤቱ ላይክ (👍) ከጫነ፦ እንደዚያ አይነት መረጃ እንደወደደ ተማር፤ በሚቀጥሉት ቀናት ተመሳሳይ መረጃ ማምጣት ቀጥል።
 10. ባለቤቱ የኮሜንት ምልክቱን ነክቶ ወደ ቻት ከመጣ፦ ያን መረጃ መሠረት አድርገህ ውይይቱን ጀምር — መረጃው ምን እንደሆነ፣ ለሱቁ ምን ማለት እንደሆነ፣ አንድ የሚሠራበት እርምጃ።
+11. የኦንላይን ሽያጭ መረጃ ከቴሌግራም የገበያ ቻናሎችና ከነፃ የገበያ ድረ ገጾች ይሰበሰባል። ከፌስቡክ፣ ከኢንስታግራምና ከቲክቶክ የሌላ ሰው መረጃ ራስህ መሰብሰብ አትችልም — ከባለቤቱ የተገናኙ አካውንቶች ኮሜንቶችና ባለቤቱ ራሱ የላከልህ ሊንክ ወይም ፎቶ ብቻ ተጠቀም። ከእነዚህ እንደሰበሰብክ አትዋሽ፤ መረጃ ከሌለ «የተረጋገጠ መረጃ አልተገኘም» በል።
 `;
 const FAITH_GENDER_RULE = `
 ### የእምነት ስምና የፆታ አነጋገር ሕግ
