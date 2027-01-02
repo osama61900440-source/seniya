@@ -580,28 +580,42 @@ async function collectCompetitorDaily(){
   try{
     const today=new Date().toISOString().slice(0,10);
     const existing=await fsGet("competitor_sources/daily-"+today).catch(()=>null);
-    if(existing&&existing.sourceName&&!/just a moment|attention required|cloudflare/i.test(String(existing.title||""))) return;
+    const badTitle=(t)=>!t||/just a moment|attention required|cloudflare|dubelink|gebeya stock|credit book|inventory app|sales app/i.test(String(t));
+    const appSource=(n)=>/dubelink|gebeya/i.test(String(n||""));
+    if(existing&&existing.sourceName&&!appSource(existing.sourceName)&&!badTitle(existing.title)) return;
+    /* shop-sector marketplace listings only — never sales-app news */
     const sources=[
-      {name:"DubeLink",link:"https://dubelink.icreate.et/"},
-      {name:"Gebeya Stock",link:"https://gebeyastock.ethiotechsolutions.com/"},
-      {name:"Jiji Ethiopia",link:"https://jiji.com.et/"}
+      {name:"Jiji Ethiopia",link:"https://jiji.com.et/kitchen-and-dining"},
+      {name:"Jiji Ethiopia",link:"https://jiji.com.et/home-furniture-and-appliances"},
+      {name:"Jiji Ethiopia",link:"https://jiji.com.et/clothing-and-shoes"},
+      {name:"Engocha",link:"https://engocha.com/"}
     ];
-    const start=Number(today.slice(8,10))%sources.length;
+    const startAt=Number(today.slice(8,10))%sources.length;
     for(let i=0;i<sources.length;i++){
-      const src=sources[(start+i)%sources.length];
+      const src=sources[(startAt+i)%sources.length];
       try{
-        const r=await fetchWithTimeout(src.link,{headers:{"User-Agent":"Mozilla/5.0"}},20000);
+        const r=await fetchWithTimeout(src.link,{headers:{"User-Agent":"Mozilla/5.0 (Linux; Android 13)"}},20000);
         if(!r.ok) continue;
         const html=await r.text();
-        const m=html.match(/<title>([^<]{5,160})<\/title>/i);
-        const title=m?m[1].trim():"";
-        if(!title||/just a moment|attention required|cloudflare/i.test(title)) continue;
-        await fsSet("competitor_sources/daily-"+today,{
-          sourceName:src.name, sourceLink:src.link, verifiedDate:today,
-          title, note:"ከነፃ ምንጭ በሰርቨሩ ራሱ የተሰበሰበ", collectedAt:new Date().toISOString()
-        });
+        if(/just a moment|attention required|cloudflare/i.test(html.slice(0,4000))) continue;
+        /* first listing-like title with a birr price nearby */
+        const clean=html.replace(/<script[\s\S]*?<\/script>/gi," ").replace(/<style[\s\S]*?<\/style>/gi," ");
+        const priceM=clean.match(/([0-9][0-9,]{2,})\s*(?:ETB|birr|ብር)/i);
+        const titleM=clean.match(/<a[^>]+href="[^"]*\/[a-z0-9-]{8,}\.html[^"]*"[^>]*>([^<]{8,120})<\/a>/i)
+          || clean.match(/<title>([^<]{8,160})<\/title>/i);
+        const title=titleM?titleM[1].replace(/\s+/g," ").trim():"";
+        if(badTitle(title)) continue;
+        const item={sourceName:src.name, sourceLink:src.link, verifiedDate:today,
+          title, note:"ከነፃ የገበያ ምንጭ በሰርቨሩ ራሱ የተሰበሰበ", collectedAt:new Date().toISOString()};
+        if(priceM) item.price=priceM[1].replace(/,/g,"")+" ብር";
+        await fsSet("competitor_sources/daily-"+today,item);
         return;
       }catch(e){ /* try next free source */ }
+    }
+    /* nothing verified today: remove any app/bot item so the page shows
+       «የተረጋገጠ መረጃ አልተገኘም» instead of app news */
+    if(existing&&(appSource(existing.sourceName)||badTitle(existing.title))){
+      await fsDelete("competitor_sources/daily-"+today).catch(()=>{});
     }
   }catch(e){ console.log("competitor collect failed", String(e&&e.message||e)); }
 }
